@@ -676,9 +676,16 @@ class SpeakerManager:
             silently reconnect it once RESYNC_INTERVAL_SECONDS have
             passed since it last (re)started, to reset whatever sync
             drift a long-lived connection accumulates on Sonos's side
+
+        Speakers grouped in the Sonos app share one coordinator and so one
+        stream, which carries the uid of whichever member started it.
+        Any of our speakers' streams therefore counts as ours, and each
+        group is acted on once per tick: the other members just mirror
+        the result.
         """
         with self._lock:
             items = list(self.speakers.items())
+        handled = {}  # coordinator uid -> the member that acted for its group
         for uid, zone in items:
             if not config["speakers"].get(uid, {}).get("enabled", True):
                 continue
@@ -689,8 +696,18 @@ class SpeakerManager:
                 # to the coordinator (x-rincon:...), not our stream URL, so
                 # checking against this zone directly would never see "ours"
                 target = _effective_zone(zone)
+                group_key = target.uid
+                leader = handled.get(group_key)
+                if leader is not None:
+                    self._boot_started.add(uid)
+                    self.streams[uid] = self.streams.get(leader, False)
+                    if leader in self._other_source:
+                        self._other_source[uid] = self._other_source[leader]
+                    else:
+                        self._other_source.pop(uid, None)
+                    continue
                 uri = target.avTransport.GetMediaInfo([("InstanceID", 0)]).get("CurrentURI") or ""
-                ours = f"/stream/{uid}.wav" in uri
+                ours = any(f"/stream/{known}.wav" in uri for known, _ in items)
                 state = target.get_current_transport_info().get("current_transport_state", "")
             except Exception as e:
                 # speaker unreachable / query failed; try again next tick
@@ -698,6 +715,7 @@ class SpeakerManager:
                     self._warned.add(uid)
                     print(f"[sonos] watchdog: can't query {getattr(zone, 'player_name', uid)}: {e}")
                 continue
+            handled[group_key] = uid
 
             if uid not in self._boot_started:
                 # first time we've seen this speaker since the app

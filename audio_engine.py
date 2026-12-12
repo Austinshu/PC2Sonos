@@ -1278,6 +1278,49 @@ class _StandingBacklogGuard:
         return low - 1 if low >= self.min_backlog else 0
 
 
+class _StreamBacklogGuard:
+    """Decides when a Sonos stream's queue has to skip ahead to "now".
+
+    Every chunk thrown away here is audio the speaker never receives: an
+    audible skip, and that much less in the speaker's own buffer for good.
+    Enough of those and the speaker runs dry and stops. So this only drops
+    when keeping the audio would be worse:
+
+      * a queue that is deep for a moment is NOT a reason. Capture hands
+        audio over in bursts, and a short stall (a wifi retry, the GIL) is
+        followed by the speaker reading the backlog straight back out,
+        which refills its buffer. The old check dropped on any single
+        reading over ~200ms and turned each of those into a skip.
+      * a queue that stays at least `standing_ms` deep for a whole
+        `window_s` is lag that will never clear itself: trim it.
+      * a backlog over `hard_ms` means the speaker stopped reading for so
+        long that it has already gone quiet; sending it all late would
+        only add that much delay, so skip it at once.
+
+    Feed it the depth left behind after each get(); it answers how many
+    chunks to throw away. Zero in normal operation."""
+
+    def __init__(self, chunk_ms, standing_ms=200, window_s=1.0, hard_ms=1000, keep_ms=50):
+        self.keep = max(1, int(keep_ms / chunk_ms))
+        self.min_standing = max(self.keep + 1, int(standing_ms / chunk_ms))
+        self.hard = max(self.min_standing + 1, int(hard_ms / chunk_ms))
+        self.window_s = window_s
+        self._low = None
+        self._window_end = None
+
+    def check(self, depth_left, now):
+        if depth_left > self.hard:
+            self._low, self._window_end = None, now + self.window_s
+            return depth_left - self.keep
+        if self._window_end is None:
+            self._window_end = now + self.window_s
+        self._low = depth_left if self._low is None else min(self._low, depth_left)
+        if now < self._window_end:
+            return 0
+        low, self._low, self._window_end = self._low, None, now + self.window_s
+        return low - self.keep if low >= self.min_standing else 0
+
+
 def render_loop(stop_event, device_substr):
     """Plays the SAME audio back out to one real local speaker (device_substr,
     or '' to auto-pick), held behind by config['local_delay_ms'] milliseconds,

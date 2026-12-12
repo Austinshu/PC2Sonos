@@ -113,6 +113,12 @@ PC2Sonos data folder (`%ProgramData%\PC2Sonos` on Windows,
 and guests out, but it isn't strong security: it's sent over plain HTTP,
 and the audio stream itself stays open because Sonos can't log in.
 
+**Other websites.** With or without a password, the dashboard refuses
+changes sent from other websites, and answers only to an IP address, this
+computer's name or a local-network name such as `.local` or `.lan`. If you
+open it by some other name and get "doesn't answer to this host name", add
+that name to `"dashboard_hostnames"` in `config.json`.
+
 ## Does PC2Sonos use your microphone?
 
 **On Windows, no.** PC2Sonos reads your audio by *loopback* from the

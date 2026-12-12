@@ -909,6 +909,40 @@ for _i in range(100):                     # deep, but it does reach 1 every wind
 assert _drops == 0, "a queue that dips low each window is draining"
 print("  OK")
 
+print("[test] _StreamBacklogGuard: a Sonos stream only skips audio for lag that won't clear...")
+_cms = 1024 / 48000 * 1000                # one chunk, ~21ms
+_g = audio_engine._StreamBacklogGuard(_cms)
+assert (_g.keep, _g.min_standing, _g.hard) == (2, 9, 46), (_g.keep, _g.min_standing, _g.hard)
+_now, _drops = 0.0, 0
+for _i in range(500):                     # capture bursts of 12-30 chunks that drain straight away
+    _drops += _g.check([0, 0, 30, 20, 12, 5, 0, 0][_i % 8], _now)
+    _now += 0.02
+assert _drops == 0, "a burst the speaker reads straight back out must not be dropped"
+_g = audio_engine._StreamBacklogGuard(_cms)
+_now, _drops = 0.0, 0
+for _i in range(50):
+    _drops += _g.check(0, _now)
+    _now += 0.02
+_now += 0.6                               # the socket write blocked for 600ms (a wifi retry)...
+for _d in range(28, -1, -1):              # ...then the speaker drains the 28 queued chunks
+    _drops += _g.check(_d, _now)
+    _now += 0.001
+for _i in range(100):
+    _drops += _g.check(0, _now)
+    _now += 0.02
+assert _drops == 0, "a 600ms stall that then drains must not cost any audio"
+_g = audio_engine._StreamBacklogGuard(_cms)
+_now, _drops = 0.0, []
+for _i in range(150):                     # 3s never less than 12 chunks (~256ms) behind
+    _drops.append(_g.check(12, _now))
+    _now += 0.02
+assert max(_drops) == 10 and _drops.count(10) >= 2, "standing lag is trimmed back to ~50ms"
+assert not any(_drops[:45]), "but not before it has stood for a full window"
+_g = audio_engine._StreamBacklogGuard(_cms)
+assert _g.check(120, 0.0) == 118, "over a second behind: skip to now at once"
+assert _g.check(1, 0.02) == 0 and _g.check(0, 1.5) == 0, "and nothing more once caught up"
+print("  OK")
+
 print("[test] render loop: lag that piles up in the queue is trimmed, not kept forever...")
 
 # Deterministic by construction: every write to the fake device publishes exactly
@@ -1446,6 +1480,51 @@ def _test_dashboard_password():
 
 _test_dashboard_password()
 
+print("[test] requests from other websites are refused...")
+_delay_before = webapp.config["local_delay_ms"]
+
+
+def _post_delay(**headers):
+    return client.post("/api/delay", json={"delay_ms": 1234},
+                       headers={k.replace("_", "-"): v for k, v in headers.items()}).status_code
+
+
+for _origin in ("https://evil.example", "null", "http://localhost:8000"):
+    assert _post_delay(Origin=_origin) == 403, _origin
+assert _post_delay(Sec_Fetch_Site="cross-site") == 403
+# a text/plain post needs no CORS preflight, so it must be refused too
+assert client.post("/api/delay", data='{"delay_ms": 1234}', content_type="text/plain",
+                   headers={"Origin": "https://evil.example"}).status_code == 403
+assert webapp.config["local_delay_ms"] == _delay_before, "a refused request must change nothing"
+# DNS rebinding: someone else's domain pointed at this PC
+for _path in ("/", "/api/speakers", "/stream/RINCON_X.wav"):
+    assert client.get(_path, headers={"Host": "evil.example:5757"}).status_code == 403, _path
+assert _post_delay(Host="evil.example:5757", Origin="http://evil.example:5757") == 403
+# every way the dashboard is really opened keeps working
+for _host in ("127.0.0.1:5757", "localhost:5757", "192.168.1.5:5757", "[::1]:5757",
+              "my-pc:5757", "my-pc.local:5757", "my-pc.lan:5757"):
+    assert client.get("/api/speakers", headers={"Host": _host}).status_code == 200, _host
+    assert _post_delay(Host=_host, Origin=f"http://{_host}", Sec_Fetch_Site="same-origin") == 200, _host
+assert _post_delay() == 200, "no Origin at all (a script, not a web page)"
+webapp.config["dashboard_hostnames"] = ["pc.example.net"]
+assert client.get("/api/speakers", headers={"Host": "pc.example.net:5757"}).status_code == 200
+webapp.config["dashboard_hostnames"] = []
+webapp.config["local_delay_ms"] = _delay_before
+save_config(webapp.config)
+print("  OK")
+
+print("[test] a bad render_devices value is refused, and can't stop the app starting...")
+_devices_before = list(webapp.config["render_devices"])
+for _bad in ({"devices": 5}, {"devices": "Speakers"}, {"devices": [1]}, {"devices": None}, [1]):
+    assert client.post("/api/render_device", json=_bad).status_code == 400, _bad
+    assert webapp.config["render_devices"] == _devices_before, _bad
+# a config.json that already holds one loads as auto-pick
+for _bad in (5, "Speakers", [None]):
+    save_config({**webapp.config, "render_devices": _bad})
+    assert load_config()["render_devices"] == [], _bad
+save_config(webapp.config)
+print("  OK")
+
 print("[test] watchdog restarts dropped streams, respects other sources + cooldown...")
 import sonos_ctl  # noqa: E402
 
@@ -1561,6 +1640,49 @@ mgr3.streams[uid_f] = False
 mgr3.reconnect_all_streaming(base)
 assert ze.play_count == 1, "a speaker actively streaming our audio must be reconnected"
 assert zf.play_count == 0, "a speaker not currently streaming ours must be left alone"
+print("  OK")
+
+print("[test] watchdog: grouped speakers share one stream and aren't flagged as another source...")
+uid_g, uid_h = "RINCON_GGGG0007", "RINCON_HHHH0008"
+zg = FakeZone(uid_g, "", "STOPPED")  # the group's coordinator
+zh = FakeZone(uid_h, f"x-rincon:{uid_g}", "STOPPED")
+zg.group = zh.group = types.SimpleNamespace(coordinator=zg, members=[zg, zh])
+mgr4 = sonos_ctl.SpeakerManager()
+mgr4.speakers = {uid_g: zg, uid_h: zh}
+_wd_saved_speakers = dict(webapp.config["speakers"])
+for _u in (uid_g, uid_h):
+    webapp.config["speakers"][_u] = {"enabled": True, "volume": 50}
+
+
+def _group_state():
+    return [(mgr4.streams.get(u), mgr4._other_source.get(u)) for u in (uid_g, uid_h)]
+
+
+try:
+    for _ in range(3):
+        mgr4.watchdog_tick(base)
+    assert zg.play_count == 1 and zh.play_count == 0, "one start for the whole group"
+    assert _group_state() == [(True, None)] * 2, _group_state()
+
+    # the stream may carry any member's uid (here: after reclaiming the
+    # second one) and is still ours for all of them
+    mgr4.reclaim(uid_h, base)
+    mgr4.watchdog_tick(base)
+    assert _group_state() == [(True, None)] * 2, _group_state()
+
+    _plays = zg.play_count
+    zg._state = "STOPPED"
+    for _u in (uid_g, uid_h):
+        mgr4._last_auto_restart[_u] = time.monotonic() - 3600
+    mgr4.watchdog_tick(base)
+    assert zg.play_count == _plays + 1, "a dropped group is restarted once"
+    assert sum(mgr4._dropout_count.values()) == 1, "and counted as one dropout"
+
+    zg.avTransport.uri = "x-sonos-htastream:RINCON_X:spdif"
+    mgr4.watchdog_tick(base)
+    assert _group_state() == [(False, "TV")] * 2, "a real source change shows on every member"
+finally:
+    webapp.config["speakers"] = _wd_saved_speakers
 print("  OK")
 
 print("[test] startup: default speaker + new-speaker-enabled default...")
@@ -1850,6 +1972,22 @@ finally:
     webapp.config["sonos_stream_quality"] = "full"
     webapp.config["channels"] = _ch
 print("  reduced bandwidth streams mono at the normal rate OK")
+
+# A burst of audio (capture catching up, or a short stall on the way to the
+# speaker) used to make the stream throw most of it away: an audible skip.
+_gen = webapp.app.view_functions["stream_wav"]("burst-test").response
+next(_gen)
+_burst = [bytes([_i]) * 4096 for _i in range(30)]          # ~640ms arriving at once
+
+def _publish_burst():
+    for _c in _burst:
+        webapp.broadcaster.publish(_c)
+
+threading.Timer(0.2, _publish_burst).start()
+_got = [next(_gen) for _ in _burst]
+_gen.close()
+assert _got == _burst, f"the stream dropped {len(_burst) - len(set(_got) & set(_burst))} of 30 chunks from a burst"
+print("  a burst of audio reaches the speaker whole, in order OK")
 
 print("[test] donation prompt: once-a-week throttling and permanent opt-out...")
 webapp.config["donated"] = False

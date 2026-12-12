@@ -2,13 +2,16 @@
 
 import audioop
 import io
+import ipaddress
 import queue
 import re
 import secrets
+import socket
 import struct
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, render_template_string, request, send_file
 from werkzeug.utils import secure_filename
@@ -16,8 +19,8 @@ from werkzeug.utils import secure_filename
 from audio_engine import (CHUNK, broadcaster, list_output_devices, list_input_devices,
                           restart_render, restart_capture, get_current_render_device_names,
                           get_lan_ip, start_external_input, stop_external_input,
-                          get_external_input_status)
-from config import config, save_config, PASSWORD_PATH, APP_DIR
+                          get_external_input_status, _StreamBacklogGuard)
+from config import config, save_config, is_device_list, PASSWORD_PATH, APP_DIR
 from sonos_ctl import speaker_mgr
 from version import VERSION
 import file_playback
@@ -102,6 +105,73 @@ def _dashboard_password():
         except OSError:
             _pw_cache = (None, None)
     return _pw_cache[0]
+
+
+# Names that only ever resolve on a local network -- no outside website can
+# register one and point it at this PC.
+_LOCAL_NAME_SUFFIXES = (".local", ".localhost", ".lan", ".home.arpa")
+
+
+def _own_hostnames():
+    """This PC's own names, including the full one a router or a VPN's DNS
+    may give it (which can end in any domain)."""
+    names = set()
+    for lookup in (socket.gethostname, socket.getfqdn):
+        try:
+            names.add(lookup().lower().rstrip("."))
+        except OSError:
+            pass
+    return names
+
+
+_OWN_HOSTNAMES = _own_hostnames()
+
+
+def _host_allowed(host_header):
+    """True if the Host header is an address this PC is really reached by:
+    an IP address, a local-network name, this PC's own name, or a name
+    listed in config['dashboard_hostnames']."""
+    try:
+        name = (urlsplit("//" + host_header).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    if "." not in name or name.endswith(_LOCAL_NAME_SUFFIXES) or name in _OWN_HOSTNAMES:
+        return True
+    return name in {str(h).strip().lower() for h in config.get("dashboard_hostnames") or []}
+
+
+@app.before_request
+def block_foreign_requests():
+    """Keeps other websites open in the same browser away from the app. The
+    dashboard is usually open with no password, so without this any page
+    could post to it.
+
+    * Host: a website can point its own domain at this PC (DNS rebinding)
+      and then read the dashboard, or the audio stream, as if it were its
+      own. The browser still sends that domain as the Host.
+    * Origin: browsers name the page behind every POST, so anything that
+      changes something must come from the dashboard itself. Requests with
+      neither header are not from a web page (scripts, curl)."""
+    if not _host_allowed(request.host):
+        return Response(
+            "PC2Sonos doesn't answer to this host name. Open the dashboard by "
+            "IP address, or add the name to \"dashboard_hostnames\" in config.json.",
+            403, mimetype="text/plain")
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return
+    origin = request.headers.get("Origin")
+    if origin is not None:
+        if urlsplit(origin).netloc.lower() != request.host.lower():
+            return Response("Cross-site request refused", 403, mimetype="text/plain")
+    elif request.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+        return Response("Cross-site request refused", 403, mimetype="text/plain")
 
 
 @app.before_request
@@ -2343,7 +2413,10 @@ def api_update_status():
 @app.route("/api/render_device", methods=["POST"])
 def api_set_render_device():
     data = request.get_json(force=True)
-    devices = data.get("devices", [])
+    devices = data.get("devices", []) if isinstance(data, dict) else None
+    # checked before restart_render, which saves it to config.json
+    if not is_device_list(devices):
+        return jsonify({"ok": False, "error": "devices must be a list of device names"}), 400
     restart_render(new_devices=devices)
     return jsonify({"ok": True})
 
@@ -2532,21 +2605,25 @@ def stream_wav(uid):
         # stall becomes permanent extra Sonos-side delay that keeps
         # compounding for as long as the app runs -- which is exactly
         # what repeated auto-calibration runs were measuring (641ms, then
-        # 911, 1090, 1270 on the same otherwise-idle system). Mirror the
-        # local path's ~200ms drift guard here too: once backlog exceeds
-        # that, skip ahead to near "now" instead of dutifully draining it
-        # in order.
+        # 911, 1090, 1270 on the same otherwise-idle system). So the
+        # queue is trimmed back to "now" -- but only when the lag is
+        # real. This used to drop on any single reading over ~200ms,
+        # which also fired on capture bursts and on short stalls the
+        # speaker would have read straight back out; each of those
+        # became an audible skip and left the speaker's own buffer that
+        # much thinner, until it ran dry and stopped (diagnostics showed
+        # a few drops, then STOPPED, on a loop). See _StreamBacklogGuard.
         chunk_ms = CHUNK / config["sample_rate"] * 1000
-        max_backlog_chunks = max(1, int(200 / chunk_ms))
-        trim_to_chunks = max(1, int(50 / chunk_ms))
+        guard = _StreamBacklogGuard(chunk_ms)
         last_trim_log = 0.0
         try:
             while True:
                 chunk = q.get()
                 backlog = q.qsize()
-                if backlog > max_backlog_chunks:
+                skip = guard.check(backlog, time.monotonic())
+                if skip:
                     dropped = 0
-                    for _ in range(backlog - trim_to_chunks):
+                    for _ in range(skip):
                         try:
                             chunk = q.get_nowait()
                             dropped += 1
@@ -2559,8 +2636,10 @@ def stream_wav(uid):
                     now = time.monotonic()
                     if dropped and now - last_trim_log > 5:
                         last_trim_log = now
+                        why = ("the speaker stopped reading" if backlog > guard.hard
+                               else "the speaker kept falling behind")
                         print(f"[stream] backlog hit {backlog} chunks "
-                              f"(~{backlog * chunk_ms:.0f}ms) for {uid}; "
+                              f"(~{backlog * chunk_ms:.0f}ms) for {uid} ({why}); "
                               f"dropped {dropped} chunks (~{dropped * chunk_ms:.0f}ms) "
                               f"-- this is an audible skip on the Sonos side")
                 if mono:

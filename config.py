@@ -159,6 +159,11 @@ DEFAULT_CONFIG = {
     "channels": 2,
     "sample_width": 2,  # bytes (16-bit PCM)
     "http_port": 5757,
+    # Extra host names the dashboard answers to. IP addresses, this PC's own
+    # name and local-network names (.local, .lan) always work; this is only
+    # for some other name, e.g. one set up in a VPN or custom DNS. See
+    # webapp.block_foreign_requests.
+    "dashboard_hostnames": [],
     # "full" (default) sends Sonos the exact captured sample rate. "reduced"
     # halves it (see webapp.REDUCED_SAMPLE_RATE) for JUST the Sonos leg --
     # the local PC-speaker path is never touched by this -- to shrink the
@@ -264,6 +269,11 @@ def _migrate_render_device(loaded, merged):
         merged["render_devices"] = [old_substr]
 
 
+def is_device_list(value):
+    """True for what render_devices may hold: a list of device names."""
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
 def load_config():
     if CONFIG_PATH.exists():
         try:
@@ -273,6 +283,10 @@ def load_config():
             _migrate_single_app_capture(merged)
             _migrate_local_volume(cfg, merged)
             _migrate_render_device(cfg, merged)
+            # anything else here used to crash the audio engine at every
+            # launch; fall back to auto-pick instead
+            if not is_device_list(merged["render_devices"]):
+                merged["render_devices"] = []
             return merged
         except Exception:
             pass
