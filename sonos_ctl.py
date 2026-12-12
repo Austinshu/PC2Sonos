@@ -420,11 +420,24 @@ class SpeakerManager:
         # /api/speakers poll (every 4s), so doing this under it would let
         # one asleep speaker stall the whole dashboard.
         resolved = []  # (uid, zone, ip, name, groups)
+        bonded = []    # uids of a Sub or surround that is part of another speaker
         for zone in found:
             try:
                 uid = zone.uid
             except Exception:
                 continue
+            # A Sub or surround bonded to a room is not a speaker of its own:
+            # Sonos hides it, and it plays whatever its room plays. Reaching
+            # one directly by its remembered IP used to list it anyway, as a
+            # second row for the same room. The two rows then kept taking
+            # the room's stream from each other, and every takeover was a
+            # cut in the sound.
+            try:
+                if zone.is_visible is False:
+                    bonded.append(uid)
+                    continue
+            except Exception:
+                pass
             try:
                 ip = zone.ip_address or ""
             except Exception:
@@ -439,6 +452,14 @@ class SpeakerManager:
         # obvious reason why. Guard it so that can't happen.
         try:
             with self._lock:
+                for uid in bonded:
+                    # one listed by an earlier version, or since bonded
+                    if self.speakers.pop(uid, None) is not None or uid in config["speakers"]:
+                        print(f"[sonos] {self.names.get(uid, uid)} is part of another "
+                              f"speaker (a bonded Sub or surround); not listing it separately")
+                    config["speakers"].pop(uid, None)
+                    self.streams.pop(uid, None)
+                    self._other_source.pop(uid, None)
                 for uid, zone, ip, name, groups in resolved:
                     if ip:
                         self._known_ips.add(ip)

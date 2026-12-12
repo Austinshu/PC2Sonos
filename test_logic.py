@@ -1009,6 +1009,8 @@ assert _after_trim <= 5, (f"a {_peak}-chunk backlog was still {_after_trim} chun
 assert _lockstep["written"] > 30 * 4096, "audio must keep playing while the backlog is trimmed"
 print(f"  {_peak}-chunk backlog trimmed to {_after_trim} within seconds, playback continued OK")
 
+# the config is this PC's live one, which may have an app picked right now
+config["capture_mode"], config["capture_target_names"] = "system", []
 r = client.get("/api/audio_sessions")
 body = r.get_json()
 assert r.status_code == 200 and "sessions" in body and body["mode"] == "system" and body["targets"] == []
@@ -1930,6 +1932,34 @@ assert loop_thread.is_alive(), "discovery loop must survive a single bad redisco
 loop_stop.set()
 loop_thread.join(timeout=2)
 sonos_ctl.speaker_mgr.rediscover = orig_rediscover
+print("  OK")
+
+print("[test] discovery: a Sub bonded to a room is not listed as a speaker of its own...")
+
+
+class _BondZone:
+    def __init__(self, uid, name, visible):
+        self.uid, self.player_name, self.is_visible = uid, name, visible
+        self.ip_address = ""
+
+
+_bm = sonos_ctl.SpeakerManager()
+_bm._zone_meta = lambda zone: (zone.player_name, [])
+_room, _sub = _BondZone("RINCON_ROOM", "Living Room", True), _BondZone("RINCON_SUB", "Sub", False)
+_saved_speakers = dict(sonos_ctl.config["speakers"])
+try:
+    # an earlier version already listed the Sub and saved it as a speaker
+    _bm.speakers["RINCON_SUB"] = _sub
+    _bm.streams["RINCON_SUB"] = True
+    sonos_ctl.config["speakers"]["RINCON_SUB"] = {"enabled": True, "volume": 50}
+    _bm._discover_zones = lambda: {_room, _sub}
+    assert _bm.rediscover() is True
+    assert set(_bm.speakers) == {"RINCON_ROOM"}, f"only the room is a speaker, got {set(_bm.speakers)}"
+    assert "RINCON_SUB" not in sonos_ctl.config["speakers"], "the saved Sub entry is dropped too"
+    assert "RINCON_SUB" not in _bm.streams
+finally:
+    sonos_ctl.config["speakers"].clear()
+    sonos_ctl.config["speakers"].update(_saved_speakers)
 print("  OK")
 
 print("[test] run_calibration_silent() fails clean with no Sonos speakers enabled...")
