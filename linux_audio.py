@@ -190,11 +190,12 @@ def _streams(kind):
 
 def stream_location(kind, pid):
     """Name of the sink (kind "sink-inputs") or source ("source-outputs")
-    that process `pid`'s stream is connected to, or None if unknown."""
+    that process `pid`'s stream is connected to: "" if the server has the
+    stream but hasn't connected it to anything, None if it has no stream."""
     for stream in _streams(kind):
         if stream["pid"] == pid:
             devices = _short_names("sinks" if kind == "sink-inputs" else "sources")
-            return devices.get(stream["device"])
+            return devices.get(stream["device"], "")
     return None
 
 
@@ -305,13 +306,18 @@ class _Stream:
     playback that default is our own virtual output (an endless echo), and
     for capture it can be a microphone (the room, sent to the speakers). In
     both cases the process is stopped instead, and the engine reopens on the
-    right device."""
+    right device.
+
+    It also stops a stream the server never connected: PipeWire can leave
+    one that way when it is opened just as its device appears, and with
+    nothing to reconnect it a capture then waits for audio forever."""
 
     def __init__(self, argv, device, capture, frame_bytes):
         self._capture = capture
         self._device = device
         self._frame_bytes = frame_bytes
         self._closed = threading.Event()
+        self._unconnected = 0  # checks in a row
         try:
             self._proc = subprocess.Popen(
                 argv, bufsize=0,
@@ -335,6 +341,13 @@ class _Stream:
         if self._device not in devices:
             return f"'{self._device}' is gone"
         now = stream_location(kind, self._proc.pid)
+        if now == "":
+            # twice in a row: a stream is briefly unconnected while it starts
+            self._unconnected += 1
+            if self._unconnected < 2:
+                return None
+            return f"the sound server never connected the stream to '{self._device}'"
+        self._unconnected = 0
         if now is None or now == self._device:
             return None
         if self._capture or now == SINK_NAME:
