@@ -2184,6 +2184,22 @@ r = client.get("/stream/fake-uid.wav")
 assert r.status_code == 200, "streaming must never be gated"
 print("  /stream/<uid>.wav reachable OK")
 
+def _publish_when_subscribed(chunks):
+    """Hand `chunks` to the next stream the moment it starts listening. A timer
+    can't: a stream that has heard nothing for ~0.27s sends silence filler, so
+    on a slow CI runner a late timer put silence ahead of the audio."""
+    real = webapp.broadcaster.subscribe
+
+    def subscribe(*args, **kwargs):
+        del webapp.broadcaster.subscribe  # once only
+        sub = real(*args, **kwargs)
+        for chunk in chunks:
+            webapp.broadcaster.publish(chunk)
+        return sub
+
+    webapp.broadcaster.subscribe = subscribe
+
+
 # "Reduced bandwidth" sends Sonos mono at the capture rate. It used to halve
 # the sample rate to 22050Hz, which a real Sonos cut in and out on.
 import struct as _st
@@ -2198,7 +2214,7 @@ try:
     _fmt = _st.unpack("<IHHIIHH", _hdr[16:36])
     assert _fmt[2] == 1 and _fmt[3] == _rate, f"reduced = mono at the capture rate, got {_fmt}"
     _stereo = _np_rb.array([1000, 3000] * 64, dtype=_np_rb.int16).tobytes()
-    threading.Timer(0.2, lambda: webapp.broadcaster.publish(_stereo)).start()
+    _publish_when_subscribed([_stereo])
     _mono = _np_rb.frombuffer(next(_gen), dtype=_np_rb.int16)
     assert len(_mono) == 64 and _np_rb.all(_mono == 2000), "both channels averaged into one"
     _gen.close()
@@ -2214,11 +2230,7 @@ with webapp.app.test_request_context("/stream/burst-test.wav"):
 next(_gen)
 _burst = [bytes([_i]) * 4096 for _i in range(30)]          # ~640ms arriving at once
 
-def _publish_burst():
-    for _c in _burst:
-        webapp.broadcaster.publish(_c)
-
-threading.Timer(0.2, _publish_burst).start()
+_publish_when_subscribed(_burst)
 _got = [next(_gen) for _ in _burst]
 _gen.close()
 assert _got == _burst, f"the stream dropped {len(_burst) - len(set(_got) & set(_burst))} of 30 chunks from a burst"
