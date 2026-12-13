@@ -1,0 +1,90 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Logic tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - run: python test_logic.py
+      - run: python test_linux.py
+
+  live:
+    name: ${{ matrix.image }} + ${{ matrix.server }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:22.04", "ubuntu:24.04"]
+        server: [pulseaudio, pipewire]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: A normal user with sudo, as on a desktop
+        run: |
+          apt-get update -q
+          apt-get install -y -q sudo procps util-linux desktop-file-utils
+          useradd -m tester
+          echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
+      - uses: actions/checkout@v4
+      - name: Sound server
+        run: |
+          if [ "${{ matrix.server }}" = pulseaudio ]; then
+            apt-get install -y -q pulseaudio dbus
+          else
+            apt-get install -y -q pipewire pipewire-pulse wireplumber dbus dbus-user-session
+          fi
+          chown -R tester .
+          install -d -o tester -m 700 /tmp/runtime
+      - name: install.sh
+        run: |
+          su tester -c './install.sh --no-start'
+          desktop-file-validate ~tester/.config/autostart/pc2sonos.desktop
+          desktop-file-validate ~tester/.local/share/applications/pc2sonos.desktop
+      - name: Run against the real server
+        run: |
+          cat > /tmp/live.sh <<'EOF'
+          set -e
+          if [ "$SERVER" = pulseaudio ]; then
+            pulseaudio --start --exit-idle-time=-1
+          else
+            pipewire > /tmp/runtime/pipewire.log 2>&1 &
+            sleep 1
+            wireplumber > /tmp/runtime/wireplumber.log 2>&1 &
+            sleep 1
+            pipewire-pulse > /tmp/runtime/pipewire-pulse.log 2>&1 &
+          fi
+          for i in $(seq 30); do pactl info >/dev/null 2>&1 && break; sleep 1; done
+          pactl info
+          PC2SONOS_LIVE=1 venv/bin/python test_linux_live.py
+
+          echo "== install.sh starting the app, uninstall.sh reversing it"
+          pactl load-module module-null-sink sink_name=desk >/dev/null
+          pactl set-default-sink desk
+          ./install.sh
+          for i in $(seq 40); do pactl info | grep -q 'Default Sink: PC2Sonos' && break; sleep 1; done
+          pactl info | grep -q 'Default Sink: PC2Sonos'
+          sleep 3
+          ./uninstall.sh --purge
+          pactl info | grep -q 'Default Sink: desk'
+          if pactl list short sinks | grep -q PC2Sonos; then echo "virtual output left behind"; exit 1; fi
+          if pgrep -f main.py; then echo "app left running"; exit 1; fi
+          test ! -e venv
+          test ! -e "$HOME/.config/autostart/pc2sonos.desktop"
+          EOF
+          su tester -c "XDG_RUNTIME_DIR=/tmp/runtime SERVER=${{ matrix.server }} dbus-run-session -- bash /tmp/live.sh"

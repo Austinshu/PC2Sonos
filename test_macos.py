@@ -73,7 +73,13 @@ fake_sd.default = types.SimpleNamespace(device=(3, 0))
 sys.modules["sounddevice"] = fake_sd
 
 print("[test] audio_backend falls back to sounddevice when pyaudiowpatch is missing...")
+# on a Linux runner the backend would be the Linux one: look like macOS for
+# just this import
+_platform = sys.platform
+if _platform.startswith("linux"):
+    sys.platform = "darwin"
 import audio_backend  # noqa: E402
+sys.platform = _platform
 assert audio_backend.BACKEND == "sounddevice", audio_backend.BACKEND
 pa = audio_backend.PyAudio()
 assert pa.get_device_count() == 4
@@ -140,7 +146,8 @@ print("  OK")
 
 print("[test] platform defaults in config...")
 import config as cfg  # noqa: E402
-expected = "BlackHole" if sys.platform == "darwin" else "CABLE Output"
+expected = ("BlackHole" if sys.platform == "darwin"
+            else "PC2Sonos" if sys.platform.startswith("linux") else "CABLE Output")
 assert cfg.DEFAULT_CONFIG["capture_device_substr"] == expected
 assert "manage_default_output" in cfg.DEFAULT_CONFIG and "previous_default_output" in cfg.DEFAULT_CONFIG
 print("  OK")

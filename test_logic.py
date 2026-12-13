@@ -86,6 +86,11 @@ def _restore_real_config():
     else:
         CONFIG_PATH.write_bytes(_ORIG_CONFIG_BYTES)
 
+# This harness drives the Windows path; on Linux the default capture device is
+# named differently (see test_linux.py for that side).
+if sys.platform.startswith("linux"):
+    DEFAULT_CONFIG["capture_device_substr"] = config["capture_device_substr"] = "CABLE Output"
+
 print("[test] config round-trip...")
 cfg = dict(DEFAULT_CONFIG)
 cfg["local_delay_ms"] = 1234
@@ -1845,11 +1850,9 @@ if sys.platform == "win32":
     assert _h2 is None, "second acquire (same name) must be refused"
     import ctypes as _ct
     _ct.WinDLL("kernel32").CloseHandle(_h1)  # release so nothing wedges
-elif sys.platform == "darwin":
+else:
     assert _h2 is None, "second acquire (same name) must be refused (flock)"
     _h1.close()  # releases the flock so nothing wedges
-else:
-    assert _h2 is not None, "Linux: lock is a no-op, always granted"
 print("  OK")
 
 print("[test] update checker: version compare, and the route never touches the network...")
@@ -1934,6 +1937,8 @@ if sys.platform == "win32":
 elif sys.platform == "darwin":
     # macOS has its own real lookups in place of the Windows-only ones
     assert "BlackHole" in snap and "Microphone" in snap, snap
+elif sys.platform.startswith("linux"):
+    assert "Sound server" in snap and "Windows network profile" not in snap, snap
 else:
     assert "not Windows" in snap  # confirms the win32-only branches are hit and handled
 print("  system_snapshot() OK")

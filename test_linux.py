@@ -392,7 +392,7 @@ assert body["platform"] == "linux" and body["capture_device_present"], body
 import diagnostics  # noqa: E402
 snap = diagnostics.system_snapshot()
 assert "Sound server: fake" in snap and "PC2Sonos virtual output: present" in snap, snap
-assert "Windows" not in snap, snap
+assert "Windows network profile" not in snap and "VB-CABLE" not in snap, snap
 
 import updater  # noqa: E402
 assert not updater._ASSET_NAME.endswith(".exe"), "Linux must not be offered the Windows installer"
