@@ -337,6 +337,11 @@ except IOError:
 s.stop_stream()
 s.close()
 
+s, proc = open_capture()
+srv.outputs[0]["device"] = 4294967295  # PipeWire: opened, never connected
+assert _wait_for(lambda: proc.returncode is not None), "an unconnected capture: stopped, to be reopened"
+s.close()
+
 o, proc = open_playback()
 assert proc.argv[0] == "pacat" and f"--device={HW}" in proc.argv and "--format=float32le" in proc.argv
 o.write(b"\x02" * 8192)
