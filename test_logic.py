@@ -2045,10 +2045,19 @@ finally:
         sys.modules.pop("per_app_audio", None)
     else:
         sys.modules["per_app_audio"] = _saved_paa
-_sent = (len(_mix_times) - 1) * 1024 / 48000
+# How far behind the clock each chunk went out. Right after a slow tick the
+# mixer IS behind, until it has caught up, so what matters is the best it
+# got back to over the last second: about nothing if late ticks are made up,
+# a few hundred ms (and growing) if each one is lost for good. A stall of
+# over half a second is deliberately not replayed, so on a test machine that
+# froze for that long, that much doesn't count.
+_chunk = 1024 / 48000
+_frozen = sum(_b - _a - _chunk for _a, _b in zip(_mix_times, _mix_times[1:]) if _b - _a > 0.5)
+_lags = [_t - _mix_times[0] - _i * _chunk for _i, _t in enumerate(_mix_times)]
+_lost = min(_lags[-int(1.0 / _chunk):]) - _frozen
 _wall = _mix_times[-1] - _mix_times[0]
-assert _wall - _sent < 0.06, f"the mixer lost {(_wall - _sent) * 1000:.0f}ms of audio in {_wall:.1f}s"
-print(f"  {_wall:.1f}s of wall time, {_sent:.2f}s of audio OK")
+assert _lost < 0.06, f"the mixer lost {_lost * 1000:.0f}ms of audio in {_wall:.1f}s"
+print(f"  {_wall:.1f}s of wall time, {_lost * 1000:.0f}ms behind at best in the last second OK")
 
 print("[test] run_calibration_silent() fails clean with no Sonos speakers enabled...")
 import calibration  # noqa: E402
