@@ -4,6 +4,8 @@ which OS they're on.
 
   * Windows: pyaudiowpatch (PyAudio with the WASAPI loopback patches
     this project has always used). Re-exported unchanged.
+  * Linux (Debian/Ubuntu): linux_audio.py, the same surface over the
+    PulseAudio/PipeWire server's own tools.
   * macOS (and anything else where pyaudiowpatch doesn't exist): a thin
     wrapper around python-sounddevice (PortAudio over CoreAudio) that
     exposes the handful of PyAudio calls the rest of the code makes --
@@ -14,6 +16,8 @@ Only the methods actually used elsewhere are implemented; anything
 else raises AttributeError, on purpose, so a new PyAudio call added to
 audio_engine.py fails loudly on macOS instead of silently doing nothing.
 """
+
+import sys
 
 try:
     import pyaudiowpatch as _pa  # Windows (or the test harness's stub)
@@ -26,6 +30,10 @@ if _pa is not None:
     paInt16 = _pa.paInt16
     paFloat32 = _pa.paFloat32
     paWASAPI = _pa.paWASAPI
+elif sys.platform.startswith("linux"):
+    from linux_audio import PyAudio, paInt16, paFloat32, paWASAPI  # noqa: F401
+
+    BACKEND = "pulse"
 else:
     import sounddevice as _sd
 

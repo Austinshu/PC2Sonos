@@ -28,7 +28,7 @@ import threading
 import time
 
 import numpy as np
-import audio_backend as pyaudio  # pyaudiowpatch on Windows, sounddevice on macOS
+import audio_backend as pyaudio  # pyaudiowpatch on Windows, sounddevice on macOS, linux_audio on Linux
 
 from config import config
 
@@ -184,10 +184,14 @@ _VIRTUAL_DEVICE_BLOCKLIST = [
     # macOS virtual/software outputs (BlackHole is our own capture device there)
     "blackhole", "soundflower", "aggregate", "multi-output", "zoomaudio",
     "microsoft teams audio", "existential audio", "background music",
+    "pc2sonos",  # Linux: our own virtual output
 ]
 
 
-def _looks_virtual(name):
+def _looks_virtual(name, info=None):
+    # Linux's backend knows from the sound server which devices are virtual
+    if info and info.get("isVirtualDevice"):
+        return True
     name_l = name.lower()
     return any(bad in name_l for bad in _VIRTUAL_DEVICE_BLOCKLIST)
 
@@ -206,7 +210,7 @@ def list_output_devices():
         if info.get("maxOutputChannels", 0) <= 0:
             continue
         name = info.get("name", "")
-        out.append({"index": i, "name": name, "likely_virtual": _looks_virtual(name)})
+        out.append({"index": i, "name": name, "likely_virtual": _looks_virtual(name, info)})
     return out
 
 
@@ -227,7 +231,7 @@ def list_input_devices():
         if info.get("maxInputChannels", 0) <= 0 or info.get("isLoopbackDevice"):
             continue
         name = info.get("name", "")
-        if _looks_virtual(name):
+        if _looks_virtual(name, info):
             continue
         out.append({"index": i, "name": name})
     return out
@@ -242,13 +246,17 @@ def auto_pick_render_device():
         wasapi_info = _pa.get_host_api_info_by_type(pyaudio.paWASAPI)
     except Exception:
         wasapi_info = None
+    # Linux: the output that was the default before PC2Sonos took over
+    preferred = getattr(_pa, "preferred_output_index", lambda: None)()
+    if preferred is not None:
+        return preferred, _pa.get_device_info_by_index(preferred)
     for i in range(_pa.get_device_count()):
         info = _pa.get_device_info_by_index(i)
         if wasapi_info and info.get("hostApi") != wasapi_info["index"]:
             continue
         if info.get("maxOutputChannels", 0) <= 0:
             continue
-        if _looks_virtual(info.get("name", "")):
+        if _looks_virtual(info.get("name", ""), info):
             continue
         return i, info
     return None, None
@@ -851,6 +859,12 @@ def _capture_loop_system(stop_event):
             _set_capture_status()
             if sys.platform == "darwin":
                 hint = "install BlackHole (brew install --cask blackhole-2ch)"
+            elif sys.platform.startswith("linux"):
+                # the sound server restarted, or wasn't up yet at login
+                import linux_audio
+                from config import save_config
+                status = linux_audio.activate(config, save_config)
+                hint = f"is PulseAudio or PipeWire running? ({status})"
             else:
                 hint = ("install VB-Audio Virtual Cable and set it as your Windows "
                         "default playback device")
@@ -1392,6 +1406,10 @@ def _render_session(stop_event, device_substr):
         idx, info = auto_pick_render_device()
 
     if idx is None:
+        if sys.platform.startswith("linux"):
+            # at login the sound server or a USB/Bluetooth output can arrive
+            # after us: keep retrying (see render_loop) instead of giving up
+            raise IOError("no local output device found yet")
         print("[audio] no local render device found; delayed local playback disabled")
         raise _NoRenderDevice()
 
@@ -1411,9 +1429,9 @@ def _render_session(stop_event, device_substr):
     render_rate = int(info.get("defaultSampleRate", capture_rate))
     render_channels = min(capture_channels, int(info.get("maxOutputChannels", capture_channels)) or capture_channels)
 
-    # Windows: float output, so a volume below 100% keeps its resolution
-    # (see _levels_to_float_out). The macOS backend only does 16-bit.
-    float_out = pyaudio.BACKEND == "pyaudiowpatch"
+    # Windows and Linux: float output, so a volume below 100% keeps its
+    # resolution (see _levels_to_float_out). The macOS backend only does 16-bit.
+    float_out = pyaudio.BACKEND in ("pyaudiowpatch", "pulse")
     stream = _pa.open(format=pyaudio.paFloat32 if float_out else pyaudio.paInt16,
                        channels=render_channels, rate=render_rate,
                        output=True, output_device_index=idx, frames_per_buffer=CHUNK)

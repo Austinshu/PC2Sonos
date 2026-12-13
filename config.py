@@ -20,8 +20,11 @@ from pathlib import Path
 # without elevation.
 # On macOS the equivalent per-user, never-cloud-synced location is
 # ~/Library/Application Support (Desktop/Documents can be iCloud-synced).
+# On Linux it is the XDG config directory, ~/.config/PC2Sonos.
 if sys.platform == "darwin":
     APP_DIR = Path.home() / "Library" / "Application Support" / "PC2Sonos"
+elif sys.platform.startswith("linux"):
+    APP_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "PC2Sonos"
 else:
     APP_DIR = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "PC2Sonos"
 CONFIG_PATH = APP_DIR / "config.json"
@@ -93,8 +96,10 @@ DEFAULT_CONFIG = {
     # Substring match against device names. VB-Audio Virtual Cable's
     # recording endpoint is normally named "CABLE Output" on Windows; on
     # macOS the equivalent virtual device is "BlackHole 2ch", which is
-    # both an output (apps play into it) and the input we capture from.
-    "capture_device_substr": "BlackHole" if sys.platform == "darwin" else "CABLE Output",
+    # both an output (apps play into it) and the input we capture from. On
+    # Linux it is the monitor of the virtual output linux_audio.py creates.
+    "capture_device_substr": ("BlackHole" if sys.platform == "darwin"
+                              else "PC2Sonos" if sys.platform.startswith("linux") else "CABLE Output"),
     # Windows only. "loopback" (default) reads the audio Windows is sending
     # to the virtual cable's *playback* side ("CABLE Input") through WASAPI
     # loopback, which Windows does NOT treat as microphone access.
@@ -104,7 +109,7 @@ DEFAULT_CONFIG = {
     # the entire time PC2Sonos runs. Loopback quietly falls back to
     # "recording" if it can't be used (see audio_engine.get_capture_status).
     # macOS has no loopback equivalent -- BlackHole is read as an input --
-    # so this is ignored there.
+    # so this is ignored there, as it is on Linux.
     "capture_method": "loopback" if sys.platform == "win32" else "recording",
     # Which local output device(s) get the delayed PC-speaker feed, as a
     # list of device names/substrings. Empty (the default) = auto-pick the
@@ -213,7 +218,7 @@ DEFAULT_CONFIG = {
     # that, use the tray icon (a startup toast still says it's running).
     "has_launched_before": False,
     # Switch the default output to the virtual cable (Windows: VB-Cable via
-    # windows_audio.py; macOS: BlackHole) at every launch. The dashboard
+    # windows_audio.py; macOS: BlackHole; Linux: linux_audio.py) at every launch. The dashboard
     # has a checkbox to turn this off for people who'd rather pick the
     # default themselves. macOS also remembers what it was so quitting can
     # put it back.

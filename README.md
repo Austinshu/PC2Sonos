@@ -2,6 +2,7 @@
 
 <img alt="Windows" title="Windows 10 or newer" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows&logoColor=white">
 <img alt="macOS" title="macOS 12.0 (Monterey) or newer" src="https://img.shields.io/badge/macOS-12.0%2B-000000?logo=apple&logoColor=white">
+<img alt="Linux" title="Debian 12 or newer, Ubuntu 22.04 or newer" src="https://img.shields.io/badge/Debian%20%7C%20Ubuntu-supported-A81D33?logo=linux&logoColor=white">
 
 PC2Sonos plays your computer's audio on your Sonos speakers, in sync with
 your computer's own speakers. It's free, runs entirely on your machine, and
@@ -47,6 +48,16 @@ free of malware": click Done, then System Settings > Privacy & Security >
 then offers to install the free BlackHole audio driver and asks for
 Microphone access. See [macOS](#macos) for why.
 
+**Debian 12+ or Ubuntu 22.04+:** there's no package yet; install from
+source:
+
+```bash
+git clone https://github.com/Austinshu/PC2Sonos.git && cd PC2Sonos
+./install.sh
+```
+
+See [Debian and Ubuntu](#debian-and-ubuntu).
+
 Then open the dashboard, turn on the Sonos speakers you want, play
 something, and press **Auto** next to the sync delay. (Or drag the slider
 by ear until the echo disappears.) That's the whole setup. From then on
@@ -64,8 +75,9 @@ the same setting as in Settings > System > Sound. It's on the dashboard
 because Windows' volume keys can't reach your speakers while PC2Sonos runs;
 they control the virtual cable instead. A few headsets report a volume that
 Windows can't change (only their own knob does); for those, the slider is
-PC2Sonos's own volume for that device. On macOS it's one PC2Sonos volume for
-the Mac's speakers. Sonos speakers have their own volume sliders.
+PC2Sonos's own volume for that device. On macOS and Linux it's one PC2Sonos
+volume for the computer's speakers. Sonos speakers have their own volume
+sliders.
 
 **Boost and EQ (Advanced).** If a speaker is still too quiet at full
 volume, as a passive speaker on an aux input can be, there's a boost of up
@@ -110,7 +122,8 @@ reaches it directly and finds the rest from it.
 **Password.** The dashboard has no password by default. To add one, put it
 on the first line of a file called `dashboard_password.txt` in the
 PC2Sonos data folder (`%ProgramData%\PC2Sonos` on Windows,
-`~/Library/Application Support/PC2Sonos` on macOS). This keeps housemates
+`~/Library/Application Support/PC2Sonos` on macOS, `~/.config/PC2Sonos` on
+Linux). This keeps housemates
 and guests out, but it isn't strong security: it's sent over plain HTTP,
 and the audio stream itself stays open because Sonos can't log in.
 
@@ -136,6 +149,38 @@ the dashboard tells you so.
 **On macOS, the indicator stays on**, because macOS treats reading from
 BlackHole as microphone access and has no loopback equivalent. It still
 only carries your Mac's own audio.
+
+**On Linux, no.** PC2Sonos records the *monitor* of its own virtual output,
+which only carries what your computer is playing. Some desktops show a
+recording indicator for it. A microphone is only opened if you turn on Party
+Mode or pick one as a source.
+
+## Debian and Ubuntu
+
+PC2Sonos works with PulseAudio and with PipeWire (the default on current
+Debian and Ubuntu desktops). It needs no virtual-cable driver: while it runs
+it adds a virtual output named **PC2Sonos**, makes it the default, captures
+what plays into it and sends the delayed copy to the output you were using
+before. Quitting puts your default output back.
+
+`./install.sh` installs `pulseaudio-utils` and `python3-venv` with apt, sets
+up a virtualenv in the folder, adds PC2Sonos to the applications menu and
+starts it at login. `./uninstall.sh` reverses it. PC2Sonos runs from the
+folder you cloned, so keep it.
+
+- **Stopping it:** use Quit in the tray icon, or
+  `pkill -TERM -f PC2Sonos/main.py`. Not every desktop shows a tray icon
+  (GNOME needs the AppIndicator extension, which Ubuntu includes); the
+  dashboard at `http://127.0.0.1:5757` works either way.
+- **Updating:** `git pull && ./install.sh`.
+- **Firewall:** if you turned on `ufw`, allow your home network in, or Sonos
+  can't fetch the audio: `sudo ufw allow from 192.168.1.0/24 to any port 5757
+  proto tcp`, and `sudo ufw allow from 192.168.1.0/24 proto udp` so speakers
+  are found (use your own network's range).
+- **Not yet on Linux:** streaming only some apps, and the "now playing" line.
+
+Linux support is new and has been tested on virtual sound devices only, so
+reports from real hardware are very welcome.
 
 ## macOS
 
@@ -171,7 +216,10 @@ For working on PC2Sonos itself:
 
 `build_installer.ps1` builds `PC2Sonos-Setup.exe`, the one-download
 installer that bundles VB-Audio Virtual Cable and the uninstaller.
-`test_logic.py` and `test_macos.py` run without audio hardware or a Sonos.
+`test_logic.py`, `test_macos.py` and `test_linux.py` run without audio
+hardware or a Sonos. `test_linux_live.py` runs against a real
+PulseAudio/PipeWire server and changes its default output while it runs; CI
+uses it.
 
 ## Support
 
@@ -204,8 +252,8 @@ the GPL-licensed "Stream What You Hear".
 - `main.py`: entry point that wires everything together
 - `audio_engine.py`: captures the virtual cable, plays the delayed copy to
   your PC speakers, and feeds the Sonos streams
-- `audio_backend.py`: one audio interface over pyaudiowpatch (Windows) and
-  sounddevice (macOS)
+- `audio_backend.py`: one audio interface over pyaudiowpatch (Windows),
+  sounddevice (macOS) and the sound server (Linux)
 - `per_app_audio.py`: per-app capture on Windows
 - `file_playback.py`: the "play a file or an external device" source
 - `sonos_ctl.py`: Sonos discovery and control, plus the watchdog that
@@ -218,6 +266,8 @@ the GPL-licensed "Stream What You Hear".
   speaker volume and firewall rules on Windows
 - `macos_audio.py` / `macos_firewall.py` / `macos_app.py`: the macOS
   counterparts, plus the Microphone permission and Login Items
+- `linux_audio.py`: the PulseAudio/PipeWire capture, playback and virtual
+  output on Linux
 - `updater.py` / `version.py`: the once-per-launch update check
 - `diagnostics.py`: crash logging and the dashboard's Export Diagnostics
 - `tray_icon.py`: the system tray icon
@@ -225,4 +275,6 @@ the GPL-licensed "Stream What You Hear".
   `install.ps1`: the Windows installer, uninstaller and dev setup
 - `install.sh` / `uninstall.sh` / `build_macos_app.sh`: macOS install and
   app build
-- `test_logic.py` / `test_macos.py`: tests that run without audio hardware
+- `install_linux.sh` / `uninstall_linux.sh`: Debian and Ubuntu install
+- `test_logic.py` / `test_macos.py` / `test_linux.py`: tests that run
+  without audio hardware

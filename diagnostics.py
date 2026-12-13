@@ -143,6 +143,19 @@ def _macos_lines(config_capture_substr):
     return lines
 
 
+def _linux_lines():
+    """Linux: the sound server, our virtual output, and the default output."""
+    try:
+        import linux_audio
+        lines = [f"Sound server: {linux_audio.server_name()}"]
+        present = "present" if linux_audio.sink_exists() else "MISSING"
+        lines.append(f"PC2Sonos virtual output: {present}")
+        lines.append(f"Default output device: {linux_audio.current_default_output()[1] or 'unknown'}")
+        return lines
+    except Exception as e:
+        return [f"Sound server: couldn't check ({type(e).__name__}: {e})"]
+
+
 def _cable_and_default_output():
     if sys.platform != "win32":
         return "n/a (not Windows)", "n/a (not Windows)"
@@ -173,6 +186,8 @@ def system_snapshot():
     lines.append(f"LAN IP: {get_lan_ip()}")
     if sys.platform == "darwin":
         lines.extend(_macos_lines(config.get("capture_device_substr", "BlackHole")))
+    elif sys.platform.startswith("linux"):
+        lines.extend(_linux_lines())
     else:
         lines.append(f"Windows network profile: {_network_profile()}")
         lines.append(f"Firewall rules: {_firewall_rules_present()}")
@@ -285,6 +300,8 @@ def reveal_in_file_manager(path):
             subprocess.Popen(["explorer", f"/select,{path}"])
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(path)])
+        elif sys.platform.startswith("linux"):
+            subprocess.Popen(["xdg-open", str(Path(path).parent)])
     except Exception as e:
         _log(f"[diagnostics] couldn't reveal file: {e}")
 

@@ -19,6 +19,9 @@ macOS: the same design with BlackHole (https://existential.audio/blackhole/)
 as the virtual device, sounddevice/CoreAudio instead of WASAPI
 (audio_backend.py), and macos_audio.py / macos_app.py in place of the
 windows_* helpers. See README.md, "macOS".
+
+Linux (Debian/Ubuntu): a virtual output on PulseAudio/PipeWire that
+linux_audio.py creates and captures. See README.md, "Debian and Ubuntu".
 """
 
 import os
@@ -45,7 +48,7 @@ def acquire_single_instance_lock(name="PC2Sonos"):
     Returns an opaque handle to keep alive for the process lifetime, or
     None if another instance already holds the lock. Never raises -- if
     the OS call fails we return the handle and let the app start."""
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
         return _acquire_flock(name)
     if sys.platform != "win32":
         return _NOOP_LOCK
@@ -147,9 +150,14 @@ def _setup_logging():
     before anything else runs, so the app doesn't self-destruct on its own
     status messages -- and so there's somewhere to look if something else
     goes wrong."""
-    if sys.stdout is None or getattr(sys, "frozen", False):
+    # PC2SONOS_LOG: set by the Linux autostart entry, whose output would
+    # otherwise go nowhere a person (or Export Diagnostics) could find it
+    if sys.stdout is None or getattr(sys, "frozen", False) or os.environ.get("PC2SONOS_LOG"):
         if sys.platform == "darwin":
             log_dir = Path.home() / "Library" / "Application Support" / "PC2Sonos"
+        elif sys.platform.startswith("linux"):
+            from config import APP_DIR
+            log_dir = APP_DIR
         else:
             log_dir = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "PC2Sonos"
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -294,6 +302,44 @@ def _macos_shutdown(stop_event):
             print(f"[audio] couldn't restore default output: {e}")
 
 
+def _linux_startup(stop_event):
+    """Create the virtual output and make it the default before capture
+    starts, and hand the default back on SIGTERM/Ctrl+C (which is how a
+    logout or uninstall_linux.sh stops the app)."""
+    from config import save_config
+    try:
+        import linux_audio
+        print(f"[audio] sound server: {linux_audio.server_name()}")
+        print(f"[audio] {linux_audio.activate(config, save_config)}")
+    except Exception as e:
+        print(f"[audio] sound server helper unavailable: {e}")
+
+    def on_term(signum, frame):
+        print(f"[startup] signal {signum}; shutting down")
+        _linux_shutdown(stop_event)
+        os._exit(0)
+
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(sig, on_term)
+        except Exception:
+            pass
+
+
+def _linux_shutdown(stop_event):
+    stop_event.set()
+    try:
+        speaker_mgr.stop_all()
+    except Exception as e:
+        print(f"[sonos] stop on quit failed: {e}")
+    try:
+        import linux_audio
+        print(f"[audio] {linux_audio.deactivate(config)}")
+    except Exception as e:
+        print(f"[audio] couldn't restore default output: {e}")
+
+
 def _macos_first_run():
     """From the .app there is no install.sh: offer to install BlackHole
     if it's missing and to start at login, once, on the first launch."""
@@ -320,6 +366,11 @@ def main():
     _instance_lock = acquire_single_instance_lock()
     if _instance_lock is None:
         print("[startup] another PC2Sonos instance is already running -- exiting")
+        # Linux: opened again from the applications menu -- show the
+        # dashboard (there may be no tray icon to get at it with)
+        if sys.platform.startswith("linux") and os.environ.get("PC2SONOS_OPEN"):
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{config['http_port']}")
         if sys.platform == "darwin":
             try:
                 from macos_app import ask
@@ -375,6 +426,8 @@ def main():
             print(f"[firewall] rule check unavailable: {e}")
     elif sys.platform == "darwin":
         _macos_startup(stop_event)
+    elif sys.platform.startswith("linux"):
+        _linux_startup(stop_event)
 
     start_audio_engine(stop_event)
 
@@ -437,7 +490,11 @@ def main():
     if not tray_on_main_thread:
         try:
             from tray_icon import run_tray
-            threading.Thread(target=run_tray, args=(config,), daemon=True).start()
+            on_quit = None
+            if sys.platform.startswith("linux"):
+                def on_quit():
+                    _linux_shutdown(stop_event)
+            threading.Thread(target=run_tray, args=(config, on_quit), daemon=True).start()
         except Exception as e:
             print(f"[tray] system tray icon not available: {e}")
 

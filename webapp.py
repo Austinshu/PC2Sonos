@@ -469,6 +469,12 @@ VB_CREDIT_LINE = """
 </div>
 """
 
+LINUX_CREDIT_LINE = """
+<div style="font-size:11px; color:#666; text-align:center; margin-top:4px;">
+  Uses the PulseAudio/PipeWire sound server already on your computer.
+</div>
+"""
+
 DASHBOARD_HTML = """
 <!doctype html>
 <html>
@@ -859,7 +865,8 @@ DASHBOARD_HTML = """
     </div>
   </div>
 </details>
-""" + (BLACKHOLE_CREDIT_LINE if sys.platform == "darwin" else VB_CREDIT_LINE) + """
+""" + (BLACKHOLE_CREDIT_LINE if sys.platform == "darwin"
+       else LINUX_CREDIT_LINE if sys.platform.startswith("linux") else VB_CREDIT_LINE) + """
 
 <div class="modal-overlay" id="diagModal">
   <div class="modal-box">
@@ -1493,6 +1500,14 @@ async function checkPlatform(){
     const text = document.getElementById('platformText');
     const btn = document.getElementById('platformButton');
     banner.classList.remove('banner-warn', 'banner-info');
+    if (s.platform === 'linux') {
+      // only when something is wrong: our virtual output couldn't be made
+      banner.classList.add('banner-warn');
+      text.textContent = 'PC2Sonos cannot reach the sound server, so it has nothing to capture. Check that PulseAudio or PipeWire (pipewire-pulse) is running and that pulseaudio-utils is installed.';
+      btn.style.display = 'none';
+      banner.style.display = s.capture_device_present ? 'none' : 'block';
+      return;
+    }
     if (s.platform !== 'darwin') {
       // Windows: nothing to say while loopback is working. The one case
       // worth a banner is loopback having quietly fallen back to the
@@ -1865,7 +1880,7 @@ setInterval(() => loadParty(false), 1000);
 
 @app.route("/")
 def dashboard():
-    return render_template_string(
+    page = render_template_string(
         DASHBOARD_HTML, delay=config["local_delay_ms"], donate_url=DONATE_URL,
         local_volume_percent=_get_local_volume()["percent"] or 0,
         direct_speaker_volume=_direct_speaker_volume(),
@@ -1874,6 +1889,37 @@ def dashboard():
         eq_mid_db=round(config.get("local_eq_mid_db", 0.0)),
         eq_treble_db=round(config.get("local_eq_treble_db", 0.0)),
         version=VERSION)
+    return _linux_wording(page) if sys.platform.startswith("linux") else page
+
+
+# (Windows/macOS wording, Linux wording) pairs applied to the dashboard on
+# Linux only. test_linux.py checks every left-hand side is still on the page.
+_LINUX_WORDING = (
+    ("Windows sound output", "Sound output"),
+    ("PC2Sonos needs Windows' default output set to its virtual cable.",
+     "PC2Sonos needs the computer's default output set to its own virtual output, named PC2Sonos."),
+    ("Windows is currently playing to: ", "Sound is currently going to: "),
+    ("including PC2Sonos's own VB-Cable", "including PC2Sonos's own"),
+    ("on top of your Mac's own volume for it", "on top of the computer's own volume for it"),
+    ("and Windows' volume up", "and the system volume up"),
+    ("In Windows, open Settings &gt; System &gt; Sound &gt; your microphone &gt; Properties and raise "
+     "<b>Input volume</b> to 100, and turn on <b>Microphone Boost</b> under Additional device "
+     "properties &gt; Levels if it's there.",
+     "Raise your microphone's input volume to 100% in your system's sound settings."),
+    ("check Windows' microphone privacy settings", "check the microphone in your sound settings"),
+    # picking individual apps is Windows-only
+    ('<div class="adv-section">\n      <div style="display:flex; align-items:center; justify-content:space-between;">\n'
+     '        <label style="margin-bottom:0;">Audio source',
+     '<div class="adv-section" id="appSourceBlock">\n      <div style="display:flex; align-items:center; justify-content:space-between;">\n'
+     '        <label style="margin-bottom:0;">Audio source'),
+    ("</head>", "<style>#appSourceBlock{display:none}</style></head>"),
+)
+
+
+def _linux_wording(page):
+    for windows, linux in _LINUX_WORDING:
+        page = page.replace(windows, linux)
+    return page
 
 
 def _should_prompt_donation():
@@ -2311,6 +2357,10 @@ def api_default_output():
             from macos_audio import current_default_output
             name = current_default_output()[1]
             return name, config["capture_device_substr"].lower() in name.lower()
+        if sys.platform.startswith("linux"):
+            import linux_audio
+            node, description = linux_audio.current_default_output()
+            return description, node == linux_audio.SINK_NAME
         return "", True
 
     message = ""
@@ -2330,6 +2380,11 @@ def api_default_output():
                     if changed and previous:
                         config["previous_default_output"] = previous
                         save_config(config)
+                elif sys.platform.startswith("linux"):
+                    import linux_audio
+                    message = linux_audio.activate(config, save_config, manage=True)
+                    # "auto" delayed speakers follow the output just replaced
+                    restart_render()
                 # the capture stream was opened against whatever was default
                 # when it started; reopen so it follows the cable again
                 restart_capture()

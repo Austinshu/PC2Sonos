@@ -6,6 +6,7 @@
 # BlackHole itself is left installed: brew uninstall --cask blackhole-2ch
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[[ "$(uname -s)" == "Linux" ]] && exec bash "$HERE/uninstall_linux.sh" "$@"
 LABEL="com.pc2sonos.app"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DATA_DIR="$HOME/Library/Application Support/PC2Sonos"
