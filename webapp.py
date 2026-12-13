@@ -30,7 +30,9 @@ app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # generous cap on an uploa
 
 UPLOAD_DIR = APP_DIR / "uploads"
 
-# "Reduced" streaming quality (config.sonos_stream_quality) sends Sonos
+# Streaming quality (config.sonos_stream_quality): "compressed", the
+# default, sends Sonos MP3 (see STREAM_FORMATS and stream_wav); "full" and
+# "reduced" send uncompressed audio. "Reduced" sends Sonos
 # MONO at the normal capture rate: half the bandwidth of stereo, in a
 # format Sonos plays natively. It used to halve the sample rate instead
 # (to 22050Hz), which a real Sonos cut in and out on -- the very thing the
@@ -636,11 +638,12 @@ DASHBOARD_HTML = """
   </div>
   <details class="info-toggle">
     <summary>&#9432; What does this do?</summary>
-    <div class="card-desc">Full quality sends Sonos the exact captured audio in stereo -- the same as always. Reduced sends Sonos mono instead, which is half the data; your PC speakers are never affected. Less data means less for a weak Wi-Fi link to a speaker to keep up with, at the cost of stereo -- worth trying if a speaker keeps cutting in and out.</div>
+    <div class="card-desc">Low bandwidth sends Sonos compressed stereo (MP3, 256 kbps): about a sixth of the data, so a speaker on busy Wi-Fi is far less likely to cut in and out. The sound reaches the speaker a little later than with Uncompressed. Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay; pick it if your speakers are wired or you need the tightest sync with video. Uncompressed mono is half of that. Your PC speakers are never affected. After changing this, run Calibrate again if you also play through PC speakers.</div>
   </details>
   <select id="streamQuality" onchange="setStreamQuality()" style="width:100%; padding:6px; background:#111; color:#eee; border:1px solid #333; border-radius:6px;">
-    <option value="full">Full quality</option>
-    <option value="reduced">Reduced bandwidth</option>
+    <option value="compressed">Low bandwidth (recommended)</option>
+    <option value="full">Uncompressed (shortest delay)</option>
+    <option value="reduced">Uncompressed mono</option>
   </select>
   <div id="streamQualityResult" style="margin-top:8px; font-size:12px; color:#888;"></div>
 </div>
@@ -934,7 +937,7 @@ async function refresh(){
     const star = s.is_default ? '&#9733;' : '&#9734;';
     const starTitle = s.is_default ? 'Default speaker (click to unset)' : 'Set as default speaker';
     const health = s.dropout_count > 0
-      ? `<span style="flex-basis:100%; font-size:11px; color:#888;">&#9888; ${s.dropout_count} dropout${s.dropout_count === 1 ? '' : 's'} this session &mdash; last ${formatAgo(s.last_dropout_seconds_ago)}${(s.dropout_count >= 3 && _streamQuality === 'full') ? ' &mdash; <b style="color:#f0b050;">cutting out? Try &ldquo;Reduced bandwidth&rdquo; under Sonos streaming quality.</b>' : ''}</span>`
+      ? `<span style="flex-basis:100%; font-size:11px; color:#888;">&#9888; ${s.dropout_count} dropout${s.dropout_count === 1 ? '' : 's'} this session &mdash; last ${formatAgo(s.last_dropout_seconds_ago)}${(s.dropout_count >= 3 && _streamQuality !== 'compressed') ? ' &mdash; <b style="color:#f0b050;">cutting out? Try &ldquo;Low bandwidth&rdquo; under Sonos streaming quality.</b>' : ''}</span>`
       : '';
     div.innerHTML = `
       <span onclick="setDefault('${s.uid}', ${s.is_default})" title="${starTitle}"
@@ -1689,7 +1692,7 @@ async function setManageDefaultOutput(){
     ? 'PC2Sonos will set itself as the default output each time it starts.'
     : 'PC2Sonos will leave your default output alone when it starts.';
 }
-let _streamQuality = 'full';
+let _streamQuality = 'compressed';
 async function loadStreamQuality(){
   const res = await fetch('/api/stream_quality');
   const data = await res.json();
@@ -2146,11 +2149,11 @@ def api_stream_quality():
     old format; there's no way to change that mid-stream), the same
     way switching capture mode already does."""
     if request.method == "GET":
-        return jsonify({"quality": config.get("sonos_stream_quality", "full")})
+        return jsonify({"quality": config.get("sonos_stream_quality", "compressed")})
     data = request.get_json(force=True)
     quality = data.get("quality")
-    if quality not in ("full", "reduced"):
-        return jsonify({"ok": False, "error": "quality must be 'full' or 'reduced'"}), 400
+    if quality not in ("compressed", "full", "reduced"):
+        return jsonify({"ok": False, "error": "quality must be 'compressed', 'full' or 'reduced'"}), 400
     config["sonos_stream_quality"] = quality
     save_config(config)
     base_url = f"http://{get_lan_ip()}:{config['http_port']}"
@@ -2579,8 +2582,120 @@ def wav_header(sample_rate, channels, sample_width):
     return buf.getvalue()
 
 
-@app.route("/stream/<uid>.wav")
-def stream_wav(uid):
+class _EncoderSink:
+    """The "file" a _StreamEncoder writes into: keeps what the encoder
+    appends so it can be sent on, and ignores the encoder going back to
+    patch up its header (there's no going back on a live stream)."""
+
+    def __init__(self):
+        self._buf = bytearray()
+        self._pos = 0
+        self._end = 0
+
+    def write(self, data):
+        if self._pos == self._end:
+            self._buf += bytes(data)
+        self._pos += len(data)
+        self._end = max(self._end, self._pos)
+        return len(data)
+
+    def seek(self, offset, whence=0):
+        self._pos = offset if whence == 0 else (self._pos if whence == 1 else self._end) + offset
+        return self._pos
+
+    def tell(self):
+        return self._pos
+
+    def take(self):
+        data = bytes(self._buf)
+        self._buf.clear()
+        return data
+
+
+# How each stream format is made. "kwargs" go to soundfile (libsndfile,
+# already shipped for file playback), so compressed streams need no extra
+# dependency. MP3 compression_level 0.25 is 256kbps, against 1536kbps for
+# WAV. "pad" is the filler sent ahead of the audio (see _pad_stream_start):
+# measured on a real speaker, MP3 took about 4.5s to start without it and
+# roughly 0.7-1.6s with 150KB; WAV took 0.3-1.1s. More filler didn't help,
+# and it did little for FLAC (1.2-2.2s, at half the data of WAV), which is
+# why FLAC is here but not offered.
+STREAM_FORMATS = {
+    "wav": {"mimetype": "audio/wav", "kwargs": None, "pad": 0},
+    "flac": {"mimetype": "audio/flac", "kwargs": {"format": "FLAC", "subtype": "PCM_16"}, "pad": 0},
+    "mp3": {"mimetype": "audio/mpeg", "pad": 150_000,
+            "kwargs": {"format": "MP3", "subtype": "MPEG_LAYER_III",
+                       "compression_level": 0.25, "bitrate_mode": "CONSTANT"}},
+}
+
+
+def _pad_stream_start(fmt, data, pad_bytes):
+    """Adds `pad_bytes` of filler that a decoder skips to the very start of a
+    compressed stream: an empty ID3 tag for MP3, a PADDING block for FLAC.
+
+    A Sonos speaker waits for a set amount of DATA before it starts playing,
+    not a set amount of time. Compressed audio takes several seconds to add
+    up to that much, and all of it is delay. Filler counts towards the
+    amount but plays for no time at all."""
+    if pad_bytes <= 0:
+        return data
+    if fmt == "mp3":
+        n = min(pad_bytes, (1 << 28) - 1)
+        size = bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+        return b"ID3\x03\x00\x00" + size + b"\x00" * n + data
+    if fmt == "flac" and data[:4] == b"fLaC" and len(data) >= 42 and data[4] & 0x7F == 0:
+        # right after STREAMINFO, which has to stay the first block
+        n = min(pad_bytes, (1 << 24) - 1)
+        last = data[4] & 0x80
+        block = bytes([last | 0x01]) + n.to_bytes(3, "big") + b"\x00" * n
+        return data[:4] + bytes([data[4] & 0x7F]) + data[5:42] + block + data[42:]
+    return data
+
+
+class _StreamEncoder:
+    """Turns the 16-bit PCM chunks of a live stream into FLAC or MP3 as they
+    arrive. encode() returns whatever the encoder has finished so far, which
+    is b"" while it is still filling a frame."""
+
+    def __init__(self, fmt, rate, channels, pad_bytes=0):
+        import numpy
+        import soundfile
+        self._np = numpy
+        self._channels = channels
+        self._fmt = fmt
+        self._pad = pad_bytes
+        self._sink = _EncoderSink()
+        self._file = soundfile.SoundFile(self._sink, "w", samplerate=rate, channels=channels,
+                                         **STREAM_FORMATS[fmt]["kwargs"])
+
+    def encode(self, pcm):
+        # As floats, never int16: libsndfile's MP3 encoder turns int16 input
+        # into loud distortion (measured: noise louder than the music),
+        # which reached the speaker as a buzz. FLAC is exact either way.
+        samples = self._np.frombuffer(pcm, dtype=self._np.int16).reshape(-1, self._channels)
+        self._file.write(samples.astype(self._np.float32) / 32768.0)
+        data = self._sink.take()
+        if self._pad and data:
+            data, self._pad = _pad_stream_start(self._fmt, data, self._pad), 0
+        return data
+
+    def close(self):
+        try:
+            self._file.close()
+        except Exception:
+            pass
+
+
+@app.route("/stream/<uid>.wav", defaults={"fmt": "wav"})
+@app.route("/stream/<uid>.flac", defaults={"fmt": "flac"})
+@app.route("/stream/<uid>.mp3", defaults={"fmt": "mp3"})
+def stream_wav(uid, fmt="wav"):
+    # ?pad=N overrides the format's own filler size, for measuring
+    try:
+        pad_bytes = max(0, min(int(request.args.get("pad", STREAM_FORMATS[fmt]["pad"])), 2_000_000))
+    except (TypeError, ValueError):
+        pad_bytes = STREAM_FORMATS[fmt]["pad"]
+
     def generate():
         in_rate = config["sample_rate"]
         channels = config["channels"]
@@ -2593,7 +2708,11 @@ def stream_wav(uid):
         # picks up the new setting.
         mono = config.get("sonos_stream_quality") == "reduced" and channels == 2
 
-        yield wav_header(in_rate, 1 if mono else channels, sample_width)
+        encoder = None
+        if fmt == "wav":
+            yield wav_header(in_rate, 1 if mono else channels, sample_width)
+        else:
+            encoder = _StreamEncoder(fmt, in_rate, 1 if mono else channels, pad_bytes=pad_bytes)
         sid, q = broadcaster.subscribe(maxlen=200)
         # Sonos pulls this over HTTP in real time. If this generator ever
         # falls a little behind for a moment -- a GC pause, another
@@ -2616,9 +2735,27 @@ def stream_wav(uid):
         chunk_ms = CHUNK / config["sample_rate"] * 1000
         guard = _StreamBacklogGuard(chunk_ms)
         last_trim_log = 0.0
+        # The stream never goes quiet on the wire. With nothing playing on
+        # the PC (no app making sound, capture between devices) nothing is
+        # published, and a speaker that is sent nothing plays its buffer
+        # dry -- so the next sound starts with no buffer behind it and
+        # stutters -- or, on a compressed stream that hasn't sent its
+        # first byte yet, gives up on the connection altogether. After a
+        # quarter second with no audio, send silence at the normal rate
+        # until there is some.
+        chunk_s = CHUNK / in_rate
+        silence = b"\x00" * (CHUNK * channels * sample_width)
+        sent_up_to = time.monotonic()
+        filling = False
         try:
             while True:
-                chunk = q.get()
+                try:
+                    wait = sent_up_to + chunk_s + (0 if filling else 0.25) - time.monotonic()
+                    chunk = q.get(timeout=max(0.001, wait))
+                    sent_up_to, filling = time.monotonic(), False
+                except queue.Empty:
+                    chunk, filling = silence, True
+                    sent_up_to += chunk_s
                 backlog = q.qsize()
                 skip = guard.check(backlog, time.monotonic())
                 if skip:
@@ -2642,13 +2779,27 @@ def stream_wav(uid):
                               f"(~{backlog * chunk_ms:.0f}ms) for {uid} ({why}); "
                               f"dropped {dropped} chunks (~{dropped * chunk_ms:.0f}ms) "
                               f"-- this is an audible skip on the Sonos side")
+                    if backlog > guard.hard:
+                        # a speaker that stopped reading for this long has
+                        # usually run dry and stopped playing: restart it
+                        # now, not at the watchdog's next routine tick
+                        speaker_mgr.check_soon()
                 if mono:
                     chunk = audioop.tomono(chunk, sample_width, 0.5, 0.5)
+                if encoder is not None:
+                    chunk = encoder.encode(chunk)
+                    if not chunk:
+                        continue
                 yield chunk
         finally:
             broadcaster.unsubscribe(sid)
+            if encoder is not None:
+                encoder.close()
+            # the speaker hung up. If it wasn't us restarting it, it has
+            # stopped playing: have the watchdog look straight away
+            speaker_mgr.check_soon()
 
-    return Response(generate(), mimetype="audio/wav")
+    return Response(generate(), mimetype=STREAM_FORMATS[fmt]["mimetype"])
 
 
 def run_web(host="0.0.0.0", port=None):

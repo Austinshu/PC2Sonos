@@ -53,6 +53,21 @@ class Broadcaster:
         # under the GIL and this is a best-effort UI reading, not
         # something anything downstream depends on being exact.
         self.level_pct = 0.0
+        # monotonic time the audio went silent, None while there is sound
+        # -- lets the Sonos watchdog do its routine reconnect in a gap
+        # nobody can hear (see sonos_ctl.RESYNC_QUIET_SECONDS)
+        self._quiet_since = None
+        self._last_publish = time.monotonic()
+
+    def quiet_for(self):
+        """Seconds the audio has been silent for; 0 while there is sound.
+        Nothing being captured at all counts as silence too."""
+        now = time.monotonic()
+        since = self._quiet_since
+        if since is None:
+            idle = now - self._last_publish
+            return idle if idle > 0.5 else 0.0
+        return now - since
 
     def subscribe(self, maxlen=200):
         q = queue.Queue(maxsize=maxlen)
@@ -93,9 +108,14 @@ class Broadcaster:
             rms = 0
         if rms <= 0:
             self.level_pct = 0.0
-            return
-        dbfs = 20 * math.log10(rms / 32768.0)
-        self.level_pct = max(0.0, min(100.0, (dbfs + 50.0) * 2.0))
+        else:
+            dbfs = 20 * math.log10(rms / 32768.0)
+            self.level_pct = max(0.0, min(100.0, (dbfs + 50.0) * 2.0))
+        self._last_publish = time.monotonic()
+        if self.level_pct > 0:
+            self._quiet_since = None
+        elif self._quiet_since is None:
+            self._quiet_since = time.monotonic()
 
 
 broadcaster = Broadcaster()
@@ -543,8 +563,14 @@ def _capture_loop_apps(stop_event):
             delay = next_tick - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            else:
-                next_tick = time.monotonic()  # fell behind -- resync instead of free-running
+            elif delay < -0.5:
+                next_tick = time.monotonic()  # we were suspended: don't replay the gap
+            # otherwise a late tick: go straight round and catch up. This
+            # used to restart the clock on ANY late tick (the once-a-second
+            # rescan above is enough to cause one), and the time lost that
+            # way was audio never sent -- the speakers got a little less
+            # than real time, drained their buffer and stopped every few
+            # minutes.
     finally:
         _set_capture_status()
         for src in sources.values():

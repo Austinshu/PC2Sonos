@@ -429,7 +429,7 @@ def main():
             except Exception as e:
                 print(f"[sonos] watchdog error: {e}")
             first_tick_done.set()  # release the on_demand discovery loop
-            stop_event.wait(8)
+            speaker_mgr.wait_for_next_tick(stop_event)
 
     threading.Thread(target=stream_keeper, daemon=True).start()
 

@@ -164,11 +164,14 @@ DEFAULT_CONFIG = {
     # for some other name, e.g. one set up in a VPN or custom DNS. See
     # webapp.block_foreign_requests.
     "dashboard_hostnames": [],
-    # "full" (default) sends Sonos the exact captured sample rate. "reduced"
-    # halves it (see webapp.REDUCED_SAMPLE_RATE) for JUST the Sonos leg --
-    # the local PC-speaker path is never touched by this -- to shrink the
-    # bandwidth a flaky Wi-Fi link to a speaker has to keep up with.
-    "sonos_stream_quality": "full",
+    # What is sent to Sonos (never the local PC-speaker path):
+    #   "compressed" (default) -- MP3 at 256kbps, a sixth of the data of
+    #       "full". Most Sonos speakers are on crowded 2.4GHz Wi-Fi, where
+    #       the uncompressed stream is what cuts out. Starts a little later
+    #       than "full" (see webapp.STREAM_FORMATS).
+    #   "full" -- uncompressed stereo, 1.5Mbps: the lowest delay.
+    #   "reduced" -- uncompressed mono, half of "full".
+    "sonos_stream_quality": "compressed",
     "speakers": {},  # uid -> {"enabled": bool, "volume": int}
     # Normally the app finds speakers by SSDP multicast and these stay
     # empty. They only matter when the Sonos speakers are on a different

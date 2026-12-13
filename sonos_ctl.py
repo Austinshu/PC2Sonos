@@ -28,14 +28,20 @@ soco_config.REQUEST_TIMEOUT = 4.0
 # a full app restart. A full restart is the most drastic way to force
 # Sonos to open a brand new connection -- periodically forcing that same
 # reconnect ourselves gets the same reset without requiring the user to
-# actually close and reopen the app. Was 2 hours; shortened after a
-# session kept developing dropouts well before the 2-hour mark, on the
-# theory that whatever degrades over a long-lived connection was starting
-# to matter sooner than that. The tradeoff is a brief (~1s) audible blip
-# each time it fires -- 10 minutes means about 6 of those an hour, so if
-# dropouts stop but this feels like too many blips, this is the number to
-# raise back up.
-RESYNC_INTERVAL_SECONDS = 10 * 60
+# actually close and reopen the app.
+#
+# Each reconnect is about a second of silence, so it must not land in the
+# middle of the audio. This was every 10 minutes for a while, on the
+# theory that long connections were what caused dropouts; those turned
+# out to be bugs of our own (the stream skipping on bursts, the per-app
+# mixer running slow), and the "cure" was itself six cut-outs an hour.
+# Now: once a connection is RESYNC_QUIET_SECONDS old it is reconnected
+# the next time the audio is silent anyway (between tracks, on pause),
+# where nobody hears it, and only a connection that never gets such a gap
+# is reconnected mid-audio, after RESYNC_INTERVAL_SECONDS.
+RESYNC_INTERVAL_SECONDS = 3 * 60 * 60
+RESYNC_QUIET_SECONDS = 30 * 60
+RESYNC_QUIET_GAP = 1.5  # seconds of silence that count as a gap
 
 
 def _sweep_lan_for_sonos(timeout=0.4):
@@ -112,6 +118,13 @@ def _current_track_title():
     return "PC Audio"
 
 
+def stream_url(base_url, uid):
+    """Where a speaker fetches our stream, in the format the streaming
+    quality setting calls for (see webapp.stream_wav)."""
+    ext = "mp3" if config.get("sonos_stream_quality") == "compressed" else "wav"
+    return f"{base_url}/stream/{uid}.{ext}"
+
+
 def _reltime_to_seconds(s):
     try:
         h, m, sec = s.split(":")
@@ -146,7 +159,7 @@ def measure_transport_delay(zone, base_url, uid, settle_seconds=8.0, poll_interv
     dropped) -- the caller should treat that as "couldn't measure this
     speaker" rather than trust a near-empty sample."""
     meta = _track_metadata("PC Audio")
-    url = f"{base_url}/stream/{uid}.wav"
+    url = stream_url(base_url, uid)
     t0 = time.monotonic()
     try:
         zone.play_uri(url, meta=meta)
@@ -234,6 +247,9 @@ class SpeakerManager:
         # give you a clean slate.
         self._last_dropout = {}
         self._dropout_count = {}
+        # see check_soon()
+        self.wake = threading.Event()
+        self._fast_until = 0.0
         # speakers we've done the boot-time force-start on (or that got
         # a manual dashboard start, which counts)
         self._boot_started = set()
@@ -617,7 +633,7 @@ class SpeakerManager:
         self._boot_started.add(uid)
         self._last_auto_restart[uid] = time.monotonic()
         try:
-            url = f"{base_url}/stream/{uid}.wav"
+            url = stream_url(base_url, uid)
             _effective_zone(zone).play_uri(url, meta=_track_metadata(_current_track_title()))
             self.streams[uid] = True
             print(f"[sonos] streaming to {zone.player_name}")
@@ -676,6 +692,24 @@ class SpeakerManager:
                 results[uid] = ms
         return results
 
+    def check_soon(self):
+        """Something just went wrong with a stream (the speaker stopped
+        reading it, or hung up): run the watchdog now and keep it quick
+        for a while, instead of leaving the room silent until the next
+        routine tick finds the speaker stopped."""
+        self._fast_until = time.monotonic() + 20
+        self.wake.set()
+
+    def wait_for_next_tick(self, stop_event):
+        """Sleep until the watchdog should next run: every 8s normally,
+        every 2s -- and at once -- after check_soon()."""
+        deadline = time.monotonic() + (2 if time.monotonic() < self._fast_until else 8)
+        while not stop_event.is_set() and time.monotonic() < deadline:
+            if self.wake.wait(0.25):
+                self.wake.clear()
+                time.sleep(0.5)  # give the speaker a moment to settle on a state
+                return
+
     def watchdog_tick(self, base_url):
         """Self-healing: called every few seconds from main.
 
@@ -728,7 +762,7 @@ class SpeakerManager:
                         self._other_source.pop(uid, None)
                     continue
                 uri = target.avTransport.GetMediaInfo([("InstanceID", 0)]).get("CurrentURI") or ""
-                ours = any(f"/stream/{known}.wav" in uri for known, _ in items)
+                ours = any(f"/stream/{known}." in uri for known, _ in items)
                 state = target.get_current_transport_info().get("current_transport_state", "")
             except Exception as e:
                 # speaker unreachable / query failed; try again next tick
@@ -754,9 +788,14 @@ class SpeakerManager:
             if ours and state == "PLAYING":
                 self.streams[uid] = True
                 now = time.monotonic()
-                if now - self._last_auto_restart.get(uid, 0) >= RESYNC_INTERVAL_SECONDS:
+                age = now - self._last_auto_restart.get(uid, 0)
+                from audio_engine import broadcaster
+                in_a_gap = (age >= RESYNC_QUIET_SECONDS
+                            and broadcaster.quiet_for() >= RESYNC_QUIET_GAP)
+                if in_a_gap or age >= RESYNC_INTERVAL_SECONDS:
                     print(f"[sonos] watchdog: periodic resync for {zone.player_name} "
-                          f"(reconnecting to reset any Sonos-side sync drift "
+                          f"({'during a silent gap' if in_a_gap else 'no silent gap came up'}; "
+                          f"reconnecting to reset any Sonos-side sync drift "
                           f"from the long-running connection)")
                     self.start_stream(uid, zone, base_url)
             elif ours:

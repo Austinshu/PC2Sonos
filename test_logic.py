@@ -1620,13 +1620,62 @@ try:
     assert zd.play_count == 0, "a freshly-(re)started stream must not be reconnected yet"
     assert mgr2.streams[uid_d] is True
 
+    # a reconnect is a second of silence: while there is sound it waits
+    # for a gap, however long ago the 10 minutes it used to fire at were
+    import audio_engine as _ae_rs
+    _silence, _sound = b"\x00" * 4096, (b"\x00\x20" * 2048)
+    _ae_rs.broadcaster.publish(_sound)
+    mgr2._last_auto_restart[uid_d] = time.monotonic() - sonos_ctl.RESYNC_QUIET_SECONDS - 1
+    mgr2.watchdog_tick(base)
+    assert zd.play_count == 0, "must not cut into playing audio for a routine reconnect"
+
+    # silence only just started: not a gap yet
+    _ae_rs.broadcaster.publish(_silence)
+    mgr2.watchdog_tick(base)
+    assert zd.play_count == 0, "a split second of silence is not a gap"
+
+    # a real gap: reconnect now, where nobody hears it
+    _ae_rs.broadcaster._quiet_since = time.monotonic() - sonos_ctl.RESYNC_QUIET_GAP - 0.1
+    _ae_rs.broadcaster.publish(_silence)
+    assert _ae_rs.broadcaster.quiet_for() >= sonos_ctl.RESYNC_QUIET_GAP
+    mgr2.watchdog_tick(base)
+    assert zd.play_count == 1, "an old connection should be reconnected in a silent gap"
+    mgr2.watchdog_tick(base)
+    assert zd.play_count == 1, "and not again straight after"
+
+    # a young connection is left alone even in a gap
+    mgr2._last_auto_restart[uid_d] = time.monotonic() - 60
+    mgr2.watchdog_tick(base)
+    assert zd.play_count == 1
+
+    # sound that never pauses: reconnected anyway at the long limit
+    _ae_rs.broadcaster.publish(_sound)
+    assert _ae_rs.broadcaster.quiet_for() == 0
     mgr2._last_auto_restart[uid_d] = time.monotonic() - sonos_ctl.RESYNC_INTERVAL_SECONDS - 1
     mgr2.watchdog_tick(base)
-    assert zd.play_count == 1, \
+    assert zd.play_count == 2, \
         "a stream running past RESYNC_INTERVAL_SECONDS should be silently reconnected"
     assert mgr2.streams[uid_d] is True
+    assert sonos_ctl.RESYNC_INTERVAL_SECONDS >= 3600, "no routine cut-outs every few minutes"
 finally:
     webapp.config["speakers"].pop(uid_d, None)
+print("  OK")
+
+print("[test] watchdog runs at once when a stream breaks, not at its next routine tick...")
+_stop_wd = threading.Event()
+mgr2._fast_until = 0.0
+_t0 = time.monotonic()
+threading.Timer(0.3, mgr2.check_soon).start()
+mgr2.wait_for_next_tick(_stop_wd)
+_waited = time.monotonic() - _t0
+assert _waited < 2.0, f"check_soon() should cut the 8s wait short, waited {_waited:.1f}s"
+_t0 = time.monotonic()
+mgr2.wait_for_next_tick(_stop_wd)
+assert 1.5 < time.monotonic() - _t0 < 3.5, "and the watchdog stays quick for a while after"
+_stop_wd.set()
+_t0 = time.monotonic()
+mgr2.wait_for_next_tick(_stop_wd)
+assert time.monotonic() - _t0 < 0.5, "quitting must not wait out the tick"
 print("  OK")
 
 print("[test] reconnect_all_streaming: only touches speakers actually streaming ours...")
@@ -1962,6 +2011,45 @@ finally:
     sonos_ctl.config["speakers"].update(_saved_speakers)
 print("  OK")
 
+print("[test] per-app mixer: a slow tick doesn't cost any audio...")
+
+
+def _slow_sessions():
+    time.sleep(0.08)  # the once-a-second rescan, on a busy PC
+    return [{"name": "player.exe", "pid": 1}]
+
+
+_fake_paa = types.ModuleType("per_app_audio")
+_fake_paa.list_audio_sessions = _slow_sessions
+_fake_paa.capture_loop = lambda pid, stop_event, on_chunk: stop_event.wait()
+_saved_paa = sys.modules.get("per_app_audio")
+_saved_publish = audio_engine.broadcaster.publish
+_saved_fmt = audio_engine._publish_capture_format
+_saved_targets = config.get("capture_target_names")
+_mix_times, _mix_stop = [], threading.Event()
+try:
+    sys.modules["per_app_audio"] = _fake_paa
+    audio_engine.broadcaster.publish = lambda chunk: _mix_times.append(time.monotonic())
+    audio_engine._publish_capture_format = lambda rate, channels: None
+    config["capture_target_names"] = ["player.exe"]
+    _mix_thread = threading.Thread(target=audio_engine._capture_loop_apps, args=(_mix_stop,), daemon=True)
+    _mix_thread.start()
+    time.sleep(4.5)
+    _mix_stop.set()
+    _mix_thread.join(timeout=3)
+finally:
+    audio_engine.broadcaster.publish = _saved_publish
+    audio_engine._publish_capture_format = _saved_fmt
+    config["capture_target_names"] = _saved_targets
+    if _saved_paa is None:
+        sys.modules.pop("per_app_audio", None)
+    else:
+        sys.modules["per_app_audio"] = _saved_paa
+_sent = (len(_mix_times) - 1) * 1024 / 48000
+_wall = _mix_times[-1] - _mix_times[0]
+assert _wall - _sent < 0.06, f"the mixer lost {(_wall - _sent) * 1000:.0f}ms of audio in {_wall:.1f}s"
+print(f"  {_wall:.1f}s of wall time, {_sent:.2f}s of audio OK")
+
 print("[test] run_calibration_silent() fails clean with no Sonos speakers enabled...")
 import calibration  # noqa: E402
 import sonos_ctl as _sc  # noqa: E402
@@ -1989,7 +2077,8 @@ webapp.config["sonos_stream_quality"] = "reduced"
 _rate, _ch = webapp.config["sample_rate"], webapp.config["channels"]
 webapp.config["channels"] = 2
 try:
-    _gen = webapp.app.view_functions["stream_wav"]("rb-test").response
+    with webapp.app.test_request_context("/stream/rb-test.wav"):
+        _gen = webapp.app.view_functions["stream_wav"]("rb-test").response
     _hdr = next(_gen)
     _fmt = _st.unpack("<IHHIIHH", _hdr[16:36])
     assert _fmt[2] == 1 and _fmt[3] == _rate, f"reduced = mono at the capture rate, got {_fmt}"
@@ -2005,7 +2094,8 @@ print("  reduced bandwidth streams mono at the normal rate OK")
 
 # A burst of audio (capture catching up, or a short stall on the way to the
 # speaker) used to make the stream throw most of it away: an audible skip.
-_gen = webapp.app.view_functions["stream_wav"]("burst-test").response
+with webapp.app.test_request_context("/stream/burst-test.wav"):
+    _gen = webapp.app.view_functions["stream_wav"]("burst-test").response
 next(_gen)
 _burst = [bytes([_i]) * 4096 for _i in range(30)]          # ~640ms arriving at once
 
@@ -2018,6 +2108,85 @@ _got = [next(_gen) for _ in _burst]
 _gen.close()
 assert _got == _burst, f"the stream dropped {len(_burst) - len(set(_got) & set(_burst))} of 30 chunks from a burst"
 print("  a burst of audio reaches the speaker whole, in order OK")
+
+# Low bandwidth (the default): Sonos gets MP3, a sixth of the data, with
+# filler up front so the speaker doesn't wait seconds before it starts.
+import io as _io_lb
+import soundfile as _sf_lb
+assert DEFAULT_CONFIG["sonos_stream_quality"] == "compressed", "low bandwidth is the default"
+_q_before = webapp.config["sonos_stream_quality"]
+try:
+    webapp.config["sonos_stream_quality"] = "compressed"
+    assert sonos_ctl.stream_url("http://h:1", "U1") == "http://h:1/stream/U1.mp3"
+    webapp.config["sonos_stream_quality"] = "full"
+    assert sonos_ctl.stream_url("http://h:1", "U1") == "http://h:1/stream/U1.wav"
+    with webapp.app.test_request_context("/stream/lb-test.mp3"):
+        _resp = webapp.app.view_functions["stream_wav"]("lb-test", fmt="mp3")
+    assert _resp.mimetype == "audio/mpeg"
+    _gen = _resp.response
+    _tone = (_np_rb.sin(_np_rb.arange(1024 * 150) * 2 * _np_rb.pi * 440 / 48000) * 12000).astype(_np_rb.int16)
+    _pcm = _np_rb.repeat(_tone[:, None], 2, axis=1)
+    _chunks = [_pcm[_i:_i + 1024].tobytes() for _i in range(0, len(_pcm), 1024)]
+
+    def _publish_tone():
+        for _c in _chunks:
+            webapp.broadcaster.publish(_c)
+            time.sleep(0.002)
+
+    threading.Timer(0.2, _publish_tone).start()
+    _mp3 = b""
+    while len(_mp3) < webapp.STREAM_FORMATS["mp3"]["pad"] + 60000:
+        _mp3 += next(_gen)
+    _gen.close()
+    _pad = webapp.STREAM_FORMATS["mp3"]["pad"]
+    assert _mp3[:3] == b"ID3" and _mp3[10:10 + _pad] == bytes(_pad), "starts with filler a decoder skips"
+    _audio_bytes = len(_mp3) - _pad - 10
+    _dec = _sf_lb.SoundFile(_io_lb.BytesIO(_mp3))
+    _got = _dec.read(48000, dtype="int16")
+    assert _dec.samplerate == 48000 and _dec.channels == 2
+    # the decoded sound must BE the tone: same level, nothing added (an
+    # earlier version passed int16 to the encoder, which came out as a buzz)
+    _seg = _got[12000:36000, 0].astype(_np_rb.float64)
+    _spec = _np_rb.abs(_np_rb.fft.rfft(_seg * _np_rb.hanning(len(_seg)))) ** 2
+    _k = int(round(440 * len(_seg) / 48000))
+    _tone_part = _spec[_k - 3:_k + 4].sum() / _spec.sum()
+    assert _tone_part > 0.999, f"only {_tone_part:.1%} of the decoded MP3 is the tone that went in"
+    assert 10500 < _np_rb.abs(_seg).max() < 13500, f"level changed: peak {_np_rb.abs(_seg).max():.0f}, sent 12000"
+    _fe = webapp._StreamEncoder("flac", 48000, 2)
+    _fl_out = b"".join(_fe.encode(_c) for _c in _chunks)
+    _fl_dec = _sf_lb.SoundFile(_io_lb.BytesIO(_fl_out)).read(1024 * 100, dtype="int16")
+    assert _np_rb.array_equal(_fl_dec, _pcm[:len(_fl_dec)]), "FLAC must come back bit-for-bit"
+    _secs = _audio_bytes / (256000 / 8)
+    assert 1.5 < _secs < 3.2, f"256kbps: {_audio_bytes} bytes should be about 2s of audio, not {_secs:.1f}s"
+    _qc = webapp.app.test_client()
+    assert _qc.post("/api/stream_quality", json={"quality": "compressed"}).get_json()["ok"]
+    assert _qc.get("/api/stream_quality").get_json()["quality"] == "compressed"
+    assert _qc.post("/api/stream_quality", json={"quality": "best"}).status_code == 400
+    _fl = webapp._pad_stream_start("flac", b"fLaC\x80\x00\x00\x22" + bytes(34) + b"\xff\xf8rest", 1000)
+    assert _fl[4] == 0x00 and _fl[42:46] == b"\x81\x00\x03\xe8" and _fl.endswith(b"\xff\xf8rest"), "FLAC filler is a PADDING block"
+finally:
+    webapp.config["sonos_stream_quality"] = _q_before
+print("  low bandwidth: MP3 at 256kbps with start-up filler, and it is the default OK")
+
+# With nothing playing on the PC nothing is published. The stream must still
+# flow (silence, at the real rate): an MP3 stream that sent nothing never
+# even answered the speaker, which gave up and stopped.
+for _f in ("mp3", "wav"):
+    with webapp.app.test_request_context(f"/stream/idle-test.{_f}"):
+        _gen = webapp.app.view_functions["stream_wav"]("idle-test", fmt=_f).response
+    _t0, _n = time.monotonic(), 0
+    _first = None
+    while time.monotonic() - _t0 < 1.5:
+        _n += len(next(_gen))
+        _first = _first or time.monotonic() - _t0
+    _gen.close()
+    assert _first < 0.6, f"{_f}: first byte took {_first:.2f}s with nothing playing"
+    if _f == "wav":
+        _want = 1.5 * webapp.config["sample_rate"] * webapp.config["channels"] * 2
+        assert 0.8 * _want < _n < 1.15 * _want, f"silence should flow at the real rate: {_n} vs {_want:.0f}"
+    else:
+        assert _n > webapp.STREAM_FORMATS["mp3"]["pad"], "the MP3 start-up filler and silence were sent"
+print("  the stream keeps flowing (silence) while nothing is playing OK")
 
 print("[test] donation prompt: once-a-week throttling and permanent opt-out...")
 webapp.config["donated"] = False

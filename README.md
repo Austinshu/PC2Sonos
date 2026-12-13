@@ -88,10 +88,11 @@ be captured this way. If a ticked app is silent, use "Whole system".
 **Sleep timer.** Pick 15 to 90 minutes and press Start. Every streaming
 Sonos speaker turns off when it runs out. Your PC speakers aren't affected.
 
-**Reduced bandwidth.** If a Sonos speaker on weak Wi-Fi keeps cutting out,
-turn on **Reduced bandwidth** in the Sonos streaming quality card. It sends
-Sonos mono instead of stereo, which is half the data. Your PC speakers stay
-in full stereo.
+**Low bandwidth.** PC2Sonos sends Sonos compressed stereo (MP3, 256 kbps) by
+default, about a sixth of the data of uncompressed audio, so speakers on busy
+Wi-Fi are far less likely to cut out. If your speakers are wired or you want
+the shortest possible delay, choose **Uncompressed** in the Sonos streaming
+quality card. Your PC speakers always get the full, uncompressed sound.
 
 **Faster start after a reboot.** Click the **&#9733;** next to the speaker
 you use most to make it the default. PC2Sonos then connects to it straight
