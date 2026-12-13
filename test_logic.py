@@ -1000,7 +1000,7 @@ audio_engine._pa = _real_pa_for_render
 audio_engine.config.update(_saved_render_cfg)
 _samples = list(_lockstep["samples"])
 # How many writes fit in the time depends on the machine's sleep granularity (a
-# shared macOS runner sleeps far longer than asked), so judge by elapsed time.
+# shared CI runner sleeps far longer than asked), so judge by elapsed time.
 assert len(_samples) >= 30, f"the render loop barely ran ({len(_samples)} writes)"
 _t_first = _samples[0][0]
 assert _samples[-1][0] - _t_first >= 1.5, "the render loop stopped early"
@@ -1116,7 +1116,7 @@ print("[test] Windows loopback capture: default, silence fill, fallbacks, switch
 # opens, what it publishes, and that it never gets stuck.
 import audio_backend as _ab  # noqa: E402
 
-assert _ab.BACKEND == "pyaudiowpatch"  # the stub above stands in for it, even on macOS CI
+assert _ab.BACKEND == "pyaudiowpatch"  # the stub above stands in for it, even on Linux CI
 _CH = audio_engine.CHUNK
 
 
@@ -1957,9 +1957,6 @@ assert isinstance(snap, str) and "OS:" in snap and "LAN IP:" in snap
 if sys.platform == "win32":
     assert "not Windows" not in snap, \
         "on Windows, every lookup should return real data, never the non-Windows placeholder"
-elif sys.platform == "darwin":
-    # macOS has its own real lookups in place of the Windows-only ones
-    assert "BlackHole" in snap and "Microphone" in snap, snap
 elif sys.platform.startswith("linux"):
     assert "Sound server" in snap and "Windows network profile" not in snap, snap
 else:

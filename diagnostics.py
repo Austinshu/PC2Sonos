@@ -115,34 +115,6 @@ def _firewall_rules_present():
         return f"couldn't check ({type(e).__name__}: {e})"
 
 
-def _macos_lines(config_capture_substr):
-    """The macOS counterparts of the Windows-only checks above: is
-    BlackHole present, what is the default output, has macOS granted
-    audio-input permission, and is the application firewall in play."""
-    lines = []
-    try:
-        from macos_audio import current_default_output, list_output_devices
-        names = [n for _, n in list_output_devices()]
-        present = any(config_capture_substr.lower() in n.lower() for n in names)
-        lines.append(f"BlackHole device: {'present' if present else 'MISSING'}")
-        _, default = current_default_output()
-        lines.append(f"macOS default output device: {default or 'unknown'}")
-    except Exception as e:
-        lines.append(f"BlackHole / default output: couldn't check ({type(e).__name__}: {e})")
-    try:
-        from macos_app import microphone_status
-        lines.append(f"macOS audio-input (Microphone) permission: {microphone_status()}")
-    except Exception as e:
-        lines.append(f"macOS audio-input (Microphone) permission: couldn't check ({e})")
-    try:
-        from macos_firewall import app_allowed, firewall_state
-        lines.append(f"macOS application firewall: {firewall_state()} "
-                     f"(this executable: {app_allowed(os.path.realpath(sys.executable))})")
-    except Exception as e:
-        lines.append(f"macOS application firewall: couldn't check ({e})")
-    return lines
-
-
 def _linux_lines():
     """Linux: the sound server, our virtual output, and the default output."""
     try:
@@ -184,9 +156,7 @@ def system_snapshot():
     lines.append(f"OS: {platform.platform()}")
     lines.append(f"Python: {sys.version.split()[0]}")
     lines.append(f"LAN IP: {get_lan_ip()}")
-    if sys.platform == "darwin":
-        lines.extend(_macos_lines(config.get("capture_device_substr", "BlackHole")))
-    elif sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         lines.extend(_linux_lines())
     else:
         lines.append(f"Windows network profile: {_network_profile()}")
@@ -293,13 +263,11 @@ def _desktop_dir():
 
 
 def reveal_in_file_manager(path):
-    """Best-effort: show the saved zip in Explorer/Finder so the user can
+    """Best-effort: show the saved zip in the file manager so the user can
     find it even if the mail client never opens."""
     try:
         if sys.platform == "win32":
             subprocess.Popen(["explorer", f"/select,{path}"])
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(path)])
         elif sys.platform.startswith("linux"):
             subprocess.Popen(["xdg-open", str(Path(path).parent)])
     except Exception as e:

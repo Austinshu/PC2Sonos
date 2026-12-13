@@ -6,7 +6,6 @@ browser). The result is cached in memory for the rest of the run; webapp.py's
 /api/update_status route only ever reads that cache, so reloading the
 dashboard never triggers another GitHub request."""
 
-import platform
 import sys
 import threading
 
@@ -15,12 +14,9 @@ import requests
 from version import VERSION
 
 _GITHUB_API_URL = "https://api.github.com/repos/Austinshu/PC2Sonos/releases/latest"
-# The release asset that matches this platform: the Windows installer,
-# or on macOS the .dmg for this CPU architecture (see build_macos_app.sh).
+# The release asset that matches this platform: the Windows installer.
 # Linux runs from source, so it matches nothing and links the release page.
-if sys.platform == "darwin":
-    _ASSET_NAME = f"PC2Sonos-macOS-{platform.machine()}.dmg"
-elif sys.platform.startswith("linux"):
+if sys.platform.startswith("linux"):
     _ASSET_NAME = "PC2Sonos-linux"
 else:
     _ASSET_NAME = "PC2Sonos-Setup.exe"

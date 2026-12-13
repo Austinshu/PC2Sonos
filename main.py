@@ -15,11 +15,6 @@ Requires (see requirements.txt): soco, pyaudiowpatch, flask, pystray, pillow
 Requires VB-Audio Virtual Cable (free, https://vb-audio.com/Cable/) set as
 your Windows default playback device -- see README.md.
 
-macOS: the same design with BlackHole (https://existential.audio/blackhole/)
-as the virtual device, sounddevice/CoreAudio instead of WASAPI
-(audio_backend.py), and macos_audio.py / macos_app.py in place of the
-windows_* helpers. See README.md, "macOS".
-
 Linux (Debian/Ubuntu): a virtual output on PulseAudio/PipeWire that
 linux_audio.py creates and captures. See README.md, "Debian and Ubuntu".
 """
@@ -48,7 +43,7 @@ def acquire_single_instance_lock(name="PC2Sonos"):
     Returns an opaque handle to keep alive for the process lifetime, or
     None if another instance already holds the lock. Never raises -- if
     the OS call fails we return the handle and let the app start."""
-    if sys.platform == "darwin" or sys.platform.startswith("linux"):
+    if sys.platform.startswith("linux"):
         return _acquire_flock(name)
     if sys.platform != "win32":
         return _NOOP_LOCK
@@ -153,9 +148,7 @@ def _setup_logging():
     # PC2SONOS_LOG: set by the Linux autostart entry, whose output would
     # otherwise go nowhere a person (or Export Diagnostics) could find it
     if sys.stdout is None or getattr(sys, "frozen", False) or os.environ.get("PC2SONOS_LOG"):
-        if sys.platform == "darwin":
-            log_dir = Path.home() / "Library" / "Application Support" / "PC2Sonos"
-        elif sys.platform.startswith("linux"):
+        if sys.platform.startswith("linux"):
             from config import APP_DIR
             log_dir = APP_DIR
         else:
@@ -175,8 +168,7 @@ def _setup_logging():
 
 
 if "--version" in sys.argv[1:]:
-    # build_macos_app.sh smoke-tests the frozen bundle with this; it must
-    # run before stdout is redirected to the log file
+    # must run before stdout is redirected to the log file
     from version import VERSION as _V
     print(f"PC2Sonos {_V}")
     sys.exit(0)
@@ -227,81 +219,6 @@ def sonos_discovery_loop(stop_event, on_demand=False, ready_event=None):
         stop_event.wait(15)
 
 
-def _macos_startup(stop_event):
-    """The macOS equivalents of the Windows self-configuration above:
-    make BlackHole the default output (remembering the previous one so
-    quitting can restore it), and ask for the audio-input permission
-    that reading from BlackHole needs. Without that permission CoreAudio
-    delivers silence and never says why -- and the CoreAudio input
-    stream alone does not reliably trigger the prompt, so ask via
-    AVFoundation explicitly. Also restore the output on SIGTERM."""
-    from config import save_config
-    try:
-        from macos_audio import ensure_blackhole_is_default
-        changed, status, previous = ensure_blackhole_is_default(config["capture_device_substr"])
-        print(f"[audio] {status}")
-        if changed and previous:
-            config["previous_default_output"] = previous
-            save_config(config)
-    except Exception as e:
-        print(f"[audio] default-output helper unavailable: {e}")
-
-    try:
-        from macos_app import ask, microphone_status, open_microphone_settings, request_microphone_access
-
-        def denied_dialog():
-            if ask("macOS is not allowing PC2Sonos to capture audio, so Sonos and your Mac's "
-                   "speakers will only get silence.\n\nIn System Settings > Privacy & Security > "
-                   "Microphone, turn on PC2Sonos, then quit and reopen PC2Sonos.",
-                   ["Later", "Open Microphone Settings"], default="Open Microphone Settings") \
-                    == "Open Microphone Settings":
-                open_microphone_settings()
-
-        def on_result(granted):
-            if granted:
-                from audio_engine import restart_capture
-                restart_capture()  # a stream opened before the grant keeps delivering silence
-            else:
-                denied_dialog()
-
-        status = microphone_status()
-        print(f"[audio] audio-input (microphone) permission: {status}")
-        if status == "not determined":
-            request_microphone_access(on_result)
-        elif status in ("denied", "restricted"):
-            threading.Thread(target=denied_dialog, daemon=True).start()
-    except Exception as e:
-        print(f"[audio] microphone permission helper unavailable: {e}")
-
-    def on_term(signum, frame):
-        print(f"[startup] signal {signum}; shutting down")
-        _macos_shutdown(stop_event)
-        os._exit(0)
-
-    import signal
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            signal.signal(sig, on_term)
-        except Exception:
-            pass
-
-
-def _macos_shutdown(stop_event):
-    """Stop the streams and hand the Mac's default output back, so
-    quitting never leaves the Mac silently playing into BlackHole."""
-    stop_event.set()
-    try:
-        speaker_mgr.stop_all()
-    except Exception as e:
-        print(f"[sonos] stop on quit failed: {e}")
-    if config.get("manage_default_output", True):
-        try:
-            from macos_audio import restore_default_output
-            print(f"[audio] {restore_default_output(config.get('previous_default_output', ''))}")
-        except Exception as e:
-            print(f"[audio] couldn't restore default output: {e}")
-
-
 def _linux_startup(stop_event):
     """Create the virtual output and make it the default before capture
     starts, and hand the default back on SIGTERM/Ctrl+C (which is how a
@@ -340,25 +257,6 @@ def _linux_shutdown(stop_event):
         print(f"[audio] couldn't restore default output: {e}")
 
 
-def _macos_first_run():
-    """From the .app there is no install.sh: offer to install BlackHole
-    if it's missing and to start at login, once, on the first launch."""
-    try:
-        from macos_app import is_bundled, offer_blackhole_install, set_login_item, ask
-        from audio_engine import find_device_index
-        if not is_bundled():
-            return
-        idx, _ = find_device_index(config["capture_device_substr"], want_input=True)
-        if idx is None:
-            print(f"[blackhole] not installed; user chose: {offer_blackhole_install()}")
-        if ask("Start PC2Sonos automatically when you log in? You can change this later "
-               "from the menu bar icon.", ["Not now", "Start at Login"],
-               default="Start at Login") == "Start at Login":
-            print(f"[login] {set_login_item(True)}")
-    except Exception as e:
-        print(f"[startup] first-run setup failed: {e}")
-
-
 def main():
     # Bail out early if another copy is already running -- before we touch
     # the HTTP port, the capture device, or any speaker. Held for the
@@ -371,13 +269,6 @@ def main():
         if sys.platform.startswith("linux") and os.environ.get("PC2SONOS_OPEN"):
             import webbrowser
             webbrowser.open(f"http://127.0.0.1:{config['http_port']}")
-        if sys.platform == "darwin":
-            try:
-                from macos_app import ask
-                ask("PC2Sonos is already running: look for its icon in the menu bar and use "
-                    "Quit PC2Sonos there before opening a new copy.", ["OK"])
-            except Exception:
-                pass
         return
 
     # first thing after that -- so a crash in anything below this line
@@ -424,8 +315,6 @@ def main():
             print(f"[firewall] {ensure_firewall_rules(exe, port=config['http_port'])}")
         except Exception as e:
             print(f"[firewall] rule check unavailable: {e}")
-    elif sys.platform == "darwin":
-        _macos_startup(stop_event)
     elif sys.platform.startswith("linux"):
         _linux_startup(stop_event)
 
@@ -486,17 +375,15 @@ def main():
 
     threading.Thread(target=stream_keeper, daemon=True).start()
 
-    tray_on_main_thread = sys.platform == "darwin"  # AppKit insists
-    if not tray_on_main_thread:
-        try:
-            from tray_icon import run_tray
-            on_quit = None
-            if sys.platform.startswith("linux"):
-                def on_quit():
-                    _linux_shutdown(stop_event)
-            threading.Thread(target=run_tray, args=(config, on_quit), daemon=True).start()
-        except Exception as e:
-            print(f"[tray] system tray icon not available: {e}")
+    try:
+        from tray_icon import run_tray
+        on_quit = None
+        if sys.platform.startswith("linux"):
+            def on_quit():
+                _linux_shutdown(stop_event)
+        threading.Thread(target=run_tray, args=(config, on_quit), daemon=True).start()
+    except Exception as e:
+        print(f"[tray] system tray icon not available: {e}")
 
     def announce_startup():
         # webapp.run_web() below blocks until the process exits, so this
@@ -512,8 +399,6 @@ def main():
         if not _wait_for_http(config["http_port"], stop_event, timeout=30):
             return
         if first_run:
-            if sys.platform == "darwin":
-                _macos_first_run()
             try:
                 import webbrowser
                 webbrowser.open(f"http://127.0.0.1:{config['http_port']}")
@@ -537,21 +422,6 @@ def main():
     threading.Thread(target=announce_startup, daemon=True).start()
 
     print(f"[web] dashboard: http://127.0.0.1:{config['http_port']}")
-    if tray_on_main_thread:
-        # macOS: Flask on a background thread, the tray icon owns the main
-        # thread; quitting from the tray restores the default output first.
-        threading.Thread(target=webapp.run_web, daemon=True).start()
-        try:
-            from tray_icon import run_tray
-            run_tray(config, on_quit=lambda: _macos_shutdown(stop_event))
-        except Exception as e:
-            print(f"[tray] system tray icon not available ({e}); running without it")
-            try:
-                webapp.run_web() if not _wait_for_http(config["http_port"], stop_event, 5) \
-                    else threading.Event().wait()
-            finally:
-                _macos_shutdown(stop_event)
-        return
     webapp.run_web()
 
 

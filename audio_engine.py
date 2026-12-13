@@ -29,7 +29,7 @@ import threading
 import time
 
 import numpy as np
-import audio_backend as pyaudio  # pyaudiowpatch on Windows, sounddevice on macOS, linux_audio on Linux
+import audio_backend as pyaudio  # pyaudiowpatch on Windows, linux_audio on Linux
 
 from config import config
 
@@ -163,8 +163,8 @@ def find_loopback_device(substr):
     """The WASAPI loopback endpoint of the playback device whose name
     contains `substr`. pyaudiowpatch lists one of these next to every
     playback device, named "<device> [Loopback]" and flagged
-    isLoopbackDevice; there is no such flag on macOS's sounddevice
-    wrapper, so this simply finds nothing there."""
+    isLoopbackDevice; there is no such flag on the Linux backend, so
+    this simply finds nothing there."""
     substr_l = substr.lower()
     for i in range(_pa.get_device_count()):
         info = _pa.get_device_info_by_index(i)
@@ -182,9 +182,8 @@ def find_loopback_device(substr):
 _VIRTUAL_DEVICE_BLOCKLIST = [
     "cable", "vb-audio", "steam streaming", "voicemeeter", "virtual",
     "voicemod", "nvidia broadcast", "wave link", "loopback",
-    # macOS virtual/software outputs (BlackHole is our own capture device there)
-    "blackhole", "soundflower", "aggregate", "multi-output", "zoomaudio",
-    "microsoft teams audio", "existential audio", "background music",
+    # other virtual/software outputs
+    "aggregate", "multi-output", "zoomaudio", "microsoft teams audio",
     "pc2sonos",  # Linux: our own virtual output
 ]
 
@@ -661,8 +660,7 @@ def get_capture_status():
 
 
 def _loopback_wanted():
-    # Only pyaudiowpatch can do WASAPI loopback; macOS's sounddevice wrapper
-    # (audio_backend.py) has nothing equivalent.
+    # Only pyaudiowpatch can do WASAPI loopback.
     return pyaudio.BACKEND == "pyaudiowpatch" and config.get("capture_method") == "loopback"
 
 
@@ -942,7 +940,7 @@ def _capture_loop_system(stop_event):
         loopback device, it won't open, or it isn't stereo), so audio
         never stops working just because the newer method didn't.
 
-    On macOS BlackHole is read as an input device, the "recording" path.
+    On Linux the monitor is read as an input device, the "recording" path.
 
     Self-healing: if the capture stream ever errors out for good (a
     driver hiccup, the device briefly grabbed elsewhere, sleep/wake),
@@ -979,9 +977,7 @@ def _capture_loop_system(stop_event):
 
         if idx is None:
             _set_capture_status()
-            if sys.platform == "darwin":
-                hint = "install BlackHole (brew install --cask blackhole-2ch)"
-            elif sys.platform.startswith("linux"):
+            if sys.platform.startswith("linux"):
                 # the sound server restarted, or wasn't up yet at login
                 import linux_audio
                 from config import save_config
@@ -994,9 +990,8 @@ def _capture_loop_system(stop_event):
                 warned_missing = True
                 print(f"[audio] capture device matching '{config['capture_device_substr']}' "
                       f"not found -- {hint} (see README.md)")
-            # Keep checking rather than giving up for the whole run: on
-            # macOS the first launch offers to install BlackHole and audio
-            # should start as soon as the driver appears, no restart needed.
+            # Keep checking rather than giving up for the whole run: audio
+            # should start as soon as the device appears, no restart needed.
             stop_event.wait(5)
             continue
 
@@ -1558,7 +1553,7 @@ def _render_session(stop_event, device_substr):
     render_channels = min(capture_channels, int(info.get("maxOutputChannels", capture_channels)) or capture_channels)
 
     # Windows and Linux: float output, so a volume below 100% keeps its
-    # resolution (see _levels_to_float_out). The macOS backend only does 16-bit.
+    # resolution (see _levels_to_float_out).
     float_out = pyaudio.BACKEND in ("pyaudiowpatch", "pulse")
     stream = _pa.open(format=pyaudio.paFloat32 if float_out else pyaudio.paInt16,
                        channels=render_channels, rate=render_rate,
