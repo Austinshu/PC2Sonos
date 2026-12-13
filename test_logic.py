@@ -2313,7 +2313,10 @@ try:
     assert _tc.post("/api/take_over").get_json() == {"ok": True, "speakers": ["Living Room"]}
     webapp.speaker_mgr.reclaim_all = lambda base_url: []
     assert _tc.post("/api/take_over").get_json()["ok"] is False
-    assert b'id="takeBack"' in _tc.get("/").data
+    _page = _tc.get("/").data
+    assert b'id="takeBack"' in _page
+    for _gone in (b"sync delay", b"Sync delay", b'id="delay', b"autoCalibrate", b"calibResult", b"statDelay"):
+        assert _gone not in _page, f"the sync delay section was removed, found {_gone}"
 finally:
     webapp.speaker_mgr.reclaim_all = _saved_all
 print("  /api/take_over and its button OK")

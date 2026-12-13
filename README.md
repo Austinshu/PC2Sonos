@@ -11,21 +11,20 @@ starts by itself when you log in.
 Sonos speakers always play a second or two behind whatever sends them
 audio. That's built into Sonos so a group of speakers stays in step, and no
 software can remove it. So if your PC speakers and your Sonos play together,
-you hear everything twice. PC2Sonos fixes that by holding your PC speakers
-back by the same amount, the way the lip-sync setting on an AV receiver
-does. You set the delay once, or press **Auto** and it's measured for you,
-and it stays in sync from then on.
+you hear everything twice. In that case play through Sonos only, or hold the
+PC speakers back by setting `"local_delay_ms"` in `config.json` and
+restarting PC2Sonos.
 
 ## What it does
 
 - Finds every Sonos speaker on your network by itself, and streams to
   whichever ones you turn on, each with its own volume.
-- Plays a delayed copy to your PC's own speakers or headphones (more than
-  one at once if you like) so they line up with Sonos.
+- Can also play to your PC's own speakers or headphones (more than one at
+  once if you like).
 - Streams the whole system, just the apps you pick, or for a while an
   audio file or a device plugged into the PC.
 - Has a dashboard in your browser (`http://127.0.0.1:5757`) showing what's
-  playing where, your sync delay and a live level meter.
+  playing where and a live level meter.
 - Includes a sleep timer, a scale-everything volume control, a PC speaker
   EQ and boost, and a low-bandwidth mode for a Sonos on weak Wi-Fi.
 - Never uses your microphone on Windows (see below).
@@ -59,8 +58,7 @@ git clone https://github.com/Austinshu/PC2Sonos.git && cd PC2Sonos
 See [Debian and Ubuntu](#debian-and-ubuntu).
 
 Then open the dashboard, turn on the Sonos speakers you want, play
-something, and press **Auto** next to the sync delay. (Or drag the slider
-by ear until the echo disappears.) That's the whole setup. From then on
+something. That's the whole setup. From then on
 PC2Sonos starts quietly at login, in the system tray or menu bar.
 
 What's new in each version is on the
@@ -139,8 +137,7 @@ that name to `"dashboard_hostnames"` in `config.json`.
 virtual cable's playback side, which Windows doesn't count as microphone
 access. So it isn't listed under Privacy > Microphone and the mic indicator
 stays off. The cable only ever carries your PC's own audio, never your room
-or your voice. Auto calibration doesn't use a microphone either; it reads
-Sonos's own playback clock. The one exception is if loopback can't be used
+or your voice. The one exception is if loopback can't be used
 (the cable is missing its loopback device or is set to surround) or you
 chose **Recording device** under Advanced > Capture method. Then PC2Sonos
 reads the cable's recording side, which Windows labels a microphone, and

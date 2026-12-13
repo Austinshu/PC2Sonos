@@ -292,7 +292,7 @@ STYLE_BLOCK = """
   .level-fill { background:#1db954; height:100%; width:0%; border-radius:99px; transition:width .12s linear; }
 
   /* Two balanced columns, grouped by what the cards are about: the PC-speaker
-     cards (output + volume, sync delay) on the left and the Sonos/session
+     cards (output + volume) on the left and the Sonos/session
      cards (streaming quality, sleep timer, troubleshooting) on the right come
      out within ~25px of each other's height, so nothing is left with a void
      beneath it. The earlier auto-fit grid sized each ROW to its tallest
@@ -530,10 +530,6 @@ DASHBOARD_HTML = """
     <div class="stat-value" id="statStreaming">&mdash;</div>
   </div>
   <div class="stat-tile">
-    <div class="stat-label">Sync delay</div>
-    <div class="stat-value" id="statDelay">{{delay}} ms</div>
-  </div>
-  <div class="stat-tile">
     <div class="stat-label">PC output device</div>
     <div class="stat-value" id="statDevice">&mdash;</div>
   </div>
@@ -625,24 +621,6 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
-<div class="card">
-  <div class="card-header">
-    <span class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>
-    <span class="card-title">Local PC-speaker sync delay</span>
-  </div>
-  <div class="card-desc">Raise until your PC speakers and Sonos play together, with no echo.</div>
-  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-    <input type="range" min="0" max="4000" step="1" id="delay" value="{{delay}}"
-           oninput="syncDelay('slider')" onchange="setDelay()" style="flex:1; min-width:150px;">
-    <input type="number" min="0" max="4000" step="1" id="delayNum" value="{{delay}}"
-           oninput="syncDelay('number')" onchange="setDelay()"
-           style="width:70px; padding:4px; background:#111; color:#eee; border:1px solid #333; border-radius:6px;">
-    <span>ms</span>
-    <button onclick="autoCalibrate()" class="btn-blue">Auto</button>
-  </div>
-  <div id="calibResult" style="margin-top:8px; font-size:12px; color:#888;"></div>
-</div>
-
 </div>
 <div class="grid-col">
 
@@ -653,7 +631,7 @@ DASHBOARD_HTML = """
   </div>
   <details class="info-toggle">
     <summary>&#9432; What does this do?</summary>
-    <div class="card-desc">Low bandwidth sends Sonos compressed stereo (MP3, 256 kbps): about a sixth of the data, so a speaker on busy Wi-Fi is far less likely to cut in and out. The sound reaches the speaker a little later than with Uncompressed. Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay; pick it if your speakers are wired or you need the tightest sync with video. Uncompressed mono is half of that. Your PC speakers are never affected. After changing this, run Calibrate again if you also play through PC speakers.</div>
+    <div class="card-desc">Low bandwidth sends Sonos compressed stereo (MP3, 256 kbps): about a sixth of the data, so a speaker on busy Wi-Fi is far less likely to cut in and out. The sound reaches the speaker a little later than with Uncompressed. Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay; pick it if your speakers are wired or you need the tightest sync with video. Uncompressed mono is half of that. Your PC speakers are never affected.</div>
   </details>
   <select id="streamQuality" onchange="setStreamQuality()" style="width:100%; padding:6px; background:#111; color:#eee; border:1px solid #333; border-radius:6px;">
     <option value="compressed">Low bandwidth (recommended)</option>
@@ -1071,24 +1049,6 @@ async function applyMasterVolume(){
   refresh();
   loadLocalVolume();
 }
-function syncDelay(source){
-  const slider = document.getElementById('delay');
-  const num = document.getElementById('delayNum');
-  if (source === 'slider') {
-    num.value = slider.value;
-  } else {
-    let v = parseInt(num.value);
-    if (isNaN(v)) return;
-    v = Math.max(0, Math.min(4000, v));
-    slider.value = v;
-  }
-  paintRange(slider);
-  document.getElementById('statDelay').textContent = slider.value + ' ms';
-}
-async function setDelay(){
-  const v = document.getElementById('delay').value;
-  await fetch('/api/delay', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({delay_ms: parseInt(v)})});
-}
 function syncLocalGain(source){
   const slider = document.getElementById('localGain');
   const num = document.getElementById('localGainNum');
@@ -1153,28 +1113,6 @@ function resetLocalEq(){
   document.getElementById('eqMid').value = 0;
   document.getElementById('eqTreble').value = 0;
   setLocalEq();
-}
-let calibPolling = null;
-async function autoCalibrate(){
-  const el = document.getElementById('calibResult');
-  el.textContent = 'Starting -- measuring Sonos playback timing (no sound needed)...';
-  await fetch('/api/calibrate', {method:'POST'});
-  if (calibPolling) clearInterval(calibPolling);
-  calibPolling = setInterval(async () => {
-    const res = await fetch('/api/calibrate/status');
-    const s = await res.json();
-    el.textContent = s.detail || s.state;
-    if (s.state === 'done' || s.state === 'error') {
-      clearInterval(calibPolling);
-      calibPolling = null;
-      if (s.state === 'done' && s.result_ms !== null && s.result_ms !== undefined) {
-        document.getElementById('delay').value = s.result_ms;
-        document.getElementById('delayNum').value = s.result_ms;
-        paintRange(document.getElementById('delay'));
-        document.getElementById('statDelay').textContent = s.result_ms + ' ms';
-      }
-    }
-  }, 700);
 }
 async function loadDevices(){
   const res = await fetch('/api/devices');
