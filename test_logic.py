@@ -1174,6 +1174,12 @@ class _RecordingFakeStream(FakeStream):
         return b"\x02\x00" * n * 2
 
 
+# the fake cable is silent, so this PC's real level meter (which may well
+# show music playing) must not be consulted
+_real_silent_check = audio_engine._silent_loopback_check
+audio_engine._silent_loopback_check = lambda name: audio_engine._SilentLoopbackCheck(None)
+
+
 class _CableFakePyAudio:
     def __init__(self, cable_channels=2):
         def dev(name, inch, outch, rate, loop=False):
@@ -1222,7 +1228,9 @@ class _CableFakePyAudio:
 _real_pa = audio_engine._pa
 _real_engine_time = audio_engine.time
 _saved_capture_cfg = {k: audio_engine.config.get(k) for k in
-                      ("capture_method", "capture_device_substr", "capture_mode", "capture_target_names")}
+                      ("capture_method", "capture_device_substr", "capture_mode", "capture_target_names",
+                       "loopback_silent")}
+audio_engine.config["loopback_silent"] = False
 
 
 class _FastSleepTime:
@@ -1442,6 +1450,7 @@ finally:
     if audio_engine._capture_thread is not None:
         audio_engine._capture_thread.join(timeout=3)
     audio_engine._stop_all_render_sessions()
+    audio_engine._silent_loopback_check = _real_silent_check
     for _k, _v in _saved_capture_cfg.items():
         audio_engine.config[_k] = _v
 
@@ -1737,6 +1746,20 @@ try:
     zg.avTransport.uri = "x-sonos-htastream:RINCON_X:spdif"
     mgr4.watchdog_tick(base)
     assert _group_state() == [(False, "TV")] * 2, "a real source change shows on every member"
+
+    # the big button: the group gets the stream once, and the TV note clears
+    _plays = zg.play_count
+    assert len(mgr4.reclaim_all(base)) == 1 and zg.play_count == _plays + 1, "one start for the group"
+    mgr4.watchdog_tick(base)
+    assert _group_state() == [(True, None)] * 2, _group_state()
+
+    # a switched-off speaker is never taken over by it
+    for _u in (uid_g, uid_h):
+        webapp.config["speakers"][_u]["enabled"] = False
+    _plays = zg.play_count
+    assert mgr4.reclaim_all(base) == [] and zg.play_count == _plays
+    for _u in (uid_g, uid_h):
+        webapp.config["speakers"][_u]["enabled"] = True
 finally:
     webapp.config["speakers"] = _wd_saved_speakers
 print("  OK")
@@ -2064,6 +2087,87 @@ _wall = _mix_times[-1] - _mix_times[0]
 assert _lost < 0.06, f"the mixer lost {_lost * 1000:.0f}ms of audio in {_wall:.1f}s"
 print(f"  {_wall:.1f}s of wall time, {_lost * 1000:.0f}ms behind at best in the last second OK")
 
+print("[test] silent cable loopback: noticed, and all programs captured instead...")
+_check = audio_engine._SilentLoopbackCheck(lambda: 0.3)
+assert not any(_check.check(100.0 + _i, 100.0 + _i) for _i in range(10)), "loopback that hears sound is left alone"
+assert not any(_check.check(200.0 + _i, 200.0) for _i in range(5)), "not before it has lasted"
+assert _check.check(205.0, 200.0), "silent for seconds while the cable's meter shows sound"
+_idle = audio_engine._SilentLoopbackCheck(lambda: 0.0)
+assert not any(_idle.check(300.0 + _i, 0.0) for _i in range(20)), "nothing playing is not a fault"
+_levels = iter([0.3, 0.0, 0.3, 0.0, 0.3])
+_gaps = audio_engine._SilentLoopbackCheck(lambda: next(_levels))
+assert [_gaps.check(400.0 + _i, 0.0) for _i in range(5)] == [False] * 4 + [True], \
+    "quiet moments in the music don't start the count again"
+
+# found once, it is remembered: straight to all programs, no cable opened
+_saved_flag = config.get("loopback_silent")
+_saved_all, _saved_method = audio_engine._read_loop_everything_else, config.get("capture_method")
+_saved_pa, _went = audio_engine._pa, []
+_stop_mem = threading.Event()
+try:
+    config["loopback_silent"], config["capture_method"] = True, "loopback"
+    audio_engine._pa = None  # touching the cable at all would blow up
+    audio_engine._read_loop_everything_else = lambda ev: (_went.append(1), ev.set(), True)[-1]
+    if audio_engine._loopback_wanted():
+        audio_engine._capture_loop_system(_stop_mem)
+        assert _went == [1]
+finally:
+    audio_engine._pa = _saved_pa
+    audio_engine._read_loop_everything_else = _saved_all
+    config["loopback_silent"], config["capture_method"] = _saved_flag, _saved_method
+
+
+class _MuteStream:
+    def read(self, n, exception_on_overflow=False):
+        time.sleep(n / 48000)
+        return b"\x01\x00" * (n * 2)  # the +-1 dither a silent loopback really returns
+
+
+_after = audio_engine._SILENT_LOOPBACK_AFTER_S
+_saved_publish = audio_engine.broadcaster.publish
+_saved_paa = sys.modules.get("per_app_audio")
+_saved_fmt = audio_engine._publish_capture_format
+_heard, _asked, _stop = [], [], threading.Event()
+
+
+def _everything(pid, stop_event, on_chunk, include_tree=True):
+    _asked.append((pid, include_tree))
+    while not stop_event.wait(0.02):
+        on_chunk(b"\x00\x10" * 2048, 48000, 2, 2)
+
+
+try:
+    audio_engine.broadcaster.publish = lambda chunk: _heard.append(chunk)
+    audio_engine._publish_capture_format = lambda rate, channels: None
+    audio_engine._SILENT_LOOPBACK_AFTER_S = 0.2
+    _check = audio_engine._SilentLoopbackCheck(lambda: 0.3)
+    _guard = threading.Timer(15, _stop.set)
+    _guard.start()
+    assert audio_engine._read_loop_loopback(_MuteStream(), _stop, 48000, 2, _check) == 0
+    _guard.cancel()
+    assert _check.tripped and not _stop.is_set(), "the silent stream should have been given up on"
+
+    _fake_paa = types.ModuleType("per_app_audio")
+    _fake_paa.capture_loop = _everything
+    sys.modules["per_app_audio"] = _fake_paa
+    _heard.clear()
+    threading.Timer(0.5, _stop.set).start()
+    assert audio_engine._read_loop_everything_else(_stop) is True
+    assert _asked == [(os.getpid(), False)], "everything EXCEPT ourselves"
+    assert any(c.count(b"\x10") for c in _heard), "that audio reaches the streams"
+
+    _fake_paa.capture_loop = lambda *a, **k: (_ for _ in ()).throw(OSError("not on this Windows"))
+    assert audio_engine._read_loop_everything_else(threading.Event()) is False
+finally:
+    audio_engine.broadcaster.publish = _saved_publish
+    audio_engine._publish_capture_format = _saved_fmt
+    audio_engine._SILENT_LOOPBACK_AFTER_S = _after
+    if _saved_paa is None:
+        sys.modules.pop("per_app_audio", None)
+    else:
+        sys.modules["per_app_audio"] = _saved_paa
+print("  OK")
+
 print("[test] run_calibration_silent() fails clean with no Sonos speakers enabled...")
 import calibration  # noqa: E402
 import sonos_ctl as _sc  # noqa: E402
@@ -2201,6 +2305,18 @@ for _f in ("mp3", "wav"):
     else:
         assert _n > webapp.STREAM_FORMATS["mp3"]["pad"], "the MP3 start-up filler and silence were sent"
 print("  the stream keeps flowing (silence) while nothing is playing OK")
+
+_saved_all = webapp.speaker_mgr.reclaim_all
+try:
+    webapp.speaker_mgr.reclaim_all = lambda base_url: ["Living Room"]
+    _tc = webapp.app.test_client()
+    assert _tc.post("/api/take_over").get_json() == {"ok": True, "speakers": ["Living Room"]}
+    webapp.speaker_mgr.reclaim_all = lambda base_url: []
+    assert _tc.post("/api/take_over").get_json()["ok"] is False
+    assert b'id="takeBack"' in _tc.get("/").data
+finally:
+    webapp.speaker_mgr.reclaim_all = _saved_all
+print("  /api/take_over and its button OK")
 
 print("[test] donation prompt: once-a-week throttling and permanent opt-out...")
 webapp.config["donated"] = False

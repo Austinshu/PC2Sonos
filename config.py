@@ -111,6 +111,10 @@ DEFAULT_CONFIG = {
     # macOS has no loopback equivalent -- BlackHole is read as an input --
     # so this is ignored there, as it is on Linux.
     "capture_method": "loopback" if sys.platform == "win32" else "recording",
+    # Set by the app itself once it has caught the cable's loopback returning
+    # silence on this PC, so whole-system capture goes straight to capturing
+    # all programs directly. Choosing a capture method again clears it.
+    "loopback_silent": False,
     # Which local output device(s) get the delayed PC-speaker feed, as a
     # list of device names/substrings. Empty (the default) = auto-pick the
     # first real (non-virtual) WASAPI output device, same as always. More

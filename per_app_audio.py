@@ -181,6 +181,22 @@ def list_audio_sessions():
         comtypes.CoUninitialize()
 
 
+def playback_meter(name):
+    """A function returning the current peak (0.0 to 1.0) of the playback
+    device called `name`, or None if there is no such device. Call it from
+    the same thread that called this."""
+    import comtypes
+    from pycaw.pycaw import IAudioMeterInformation
+    comtypes.CoInitialize()
+    for device in AudioUtilities.GetAllDevices():
+        if device.FriendlyName == name and device.id.startswith("{0.0.0."):  # playback, not recording
+            raw = AudioUtilities.GetDeviceEnumerator().GetDevice(device.id)
+            meter = raw.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None)
+            meter = meter.QueryInterface(IAudioMeterInformation)
+            return meter.GetPeakValue
+    return None
+
+
 def activate_process_loopback_client(pid, include_tree=True, timeout=5.0):
     """Returns an initialized, started IAudioClient capturing just `pid`
     (and its child processes, if include_tree). Raises OSError/TimeoutError

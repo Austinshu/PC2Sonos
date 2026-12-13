@@ -20,6 +20,7 @@ tune local_delay_ms until they land together.
 
 import audioop
 import math
+import os
 import queue
 import re
 import socket
@@ -747,6 +748,7 @@ class _LoopbackReader(threading.Thread):
         self.last_data = time.monotonic()
         self.errors = 0          # consecutive read errors; 5 = the stream is dead
         self.abandoned = False   # set when nobody is listening any more
+        self.last_heard = self.last_data  # last time it carried more than dither
 
     def run(self):
         _register_audio_thread()
@@ -764,10 +766,107 @@ class _LoopbackReader(threading.Thread):
                 return  # a read that finally returned after we moved on: drop it
             self.errors = 0
             self.last_data = time.monotonic()
+            if audioop.max(data, 2) > 4:
+                self.last_heard = self.last_data
             broadcaster.publish(data)
 
 
-def _read_loop_loopback(stream, stop_event, rate, channels):
+# Some PCs hand out pure silence when the cable is read by loopback while
+# programs are plainly playing into it (the cable's recording device and the
+# per-app capture hear them fine). How long it must go on before we stop
+# trusting loopback, and how loud the cable's own meter must be meanwhile.
+_SILENT_LOOPBACK_AFTER_S = 3.0
+_SILENT_LOOPBACK_METER = 0.02
+
+
+class _SilentLoopbackCheck:
+    """Notices a loopback stream that says "silence" while the Windows level
+    meter of the very device it is reading says sound is being played."""
+
+    def __init__(self, meter):
+        self.meter = meter  # () -> 0.0 to 1.0, the playback device's peak
+        self.tripped = False
+        self._hits = 0
+        self._next = 0.0
+
+    def check(self, now, last_heard):
+        if now < self._next or self.meter is None:
+            return self.tripped
+        self._next = now + 1.0
+        try:
+            if now - last_heard < _SILENT_LOOPBACK_AFTER_S:
+                self._hits = 0  # it does hear sound
+            elif self.meter() >= _SILENT_LOOPBACK_METER:
+                # a quiet moment in between proves nothing either way, so
+                # only hearing sound starts the count again
+                self._hits += 1
+        except Exception as e:
+            print(f"[audio] can't read the cable's level meter: {e}")
+            self.meter = None
+            return False
+        self.tripped = self._hits >= 3
+        return self.tripped
+
+
+def _silent_loopback_check(loopback_name):
+    try:
+        import per_app_audio
+        meter = per_app_audio.playback_meter(loopback_name.replace(" [Loopback]", ""))
+    except Exception as e:
+        print(f"[audio] can't watch for a silent loopback stream: {e}")
+        meter = None
+    return _SilentLoopbackCheck(meter)
+
+
+def _read_loop_everything_else(stop_event):
+    """Whole-system sound without the cable: Windows' process loopback asked
+    for every program's audio except our own (so the delayed copy we play on
+    the PC speakers isn't captured again). No microphone access either.
+    Returns False if this Windows can't do it, True otherwise."""
+    try:
+        import per_app_audio
+    except Exception as e:
+        print(f"[audio] process loopback unavailable on this system ({e})")
+        return False
+    src = _AppSource("all programs")
+    heard_from = threading.Event()
+
+    def on_chunk(pcm, *_fmt):
+        heard_from.set()
+        src.on_chunk(pcm)
+
+    def run():
+        try:
+            per_app_audio.capture_loop(os.getpid(), src.stop_event, on_chunk, include_tree=False)
+        except Exception as e:
+            print(f"[audio] capturing all programs failed: {e}")
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    _publish_capture_format(_APP_CAPTURE_RATE, _APP_CAPTURE_CHANNELS)
+    chunk_bytes = CHUNK * _APP_CAPTURE_CHANNELS * _APP_CAPTURE_WIDTH
+    chunk_seconds = CHUNK / _APP_CAPTURE_RATE
+    _set_capture_status("process", "all programs (process loopback)",
+                        _APP_CAPTURE_RATE, _APP_CAPTURE_CHANNELS,
+                        "Windows returned silence from the cable")
+    try:
+        next_tick = time.monotonic()
+        while not stop_event.is_set() and thread.is_alive():
+            broadcaster.publish(src.take(chunk_bytes))
+            next_tick += chunk_seconds
+            delay = next_tick - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -0.5:
+                next_tick = time.monotonic()  # we were suspended: don't replay the gap
+    finally:
+        src.stop_event.set()
+        thread.join(timeout=1.0)
+        _set_capture_status()
+    return stop_event.is_set() or heard_from.is_set()
+
+
+def _read_loop_loopback(stream, stop_event, rate, channels, silent_check=None):
     """Publishes a WASAPI loopback stream, feeding real-time silence
     whenever Windows has sent nothing for a moment (see _LoopbackReader) so
     every Sonos stream and the local render path stay alive on an idle
@@ -782,6 +881,8 @@ def _read_loop_loopback(stream, stop_event, rate, channels):
     try:
         while not stop_event.is_set() and reader.errors < 5 and reader.is_alive():
             now = time.monotonic()
+            if silent_check is not None and silent_check.check(now, reader.last_heard):
+                break
             if now - reader.last_data >= _LOOPBACK_IDLE_GRACE_S:
                 if not announced_idle:
                     announced_idle = True
@@ -804,9 +905,20 @@ def _read_loop_loopback(stream, stop_event, rate, channels):
         # on a silent device won't; give up on it after a moment rather than
         # hold up a restart (it's a daemon thread and exits with the app).
         reader.join(timeout=0.5)
+    if silent_check is not None and silent_check.tripped:
+        return 0
     if reader.errors >= 5 or (not reader.is_alive() and not stop_event.is_set()):
         return 5
     return reader.errors
+
+
+def _remember_silent_loopback(silent):
+    config["loopback_silent"] = silent
+    from config import save_config
+    try:
+        save_config(config)
+    except Exception as e:
+        print(f"[audio] couldn't save that loopback is silent here: {e}")
 
 
 def _capture_loop_system(stop_event):
@@ -844,7 +956,17 @@ def _capture_loop_system(stop_event):
     warned_missing = False
     loopback_open_failures = 0
     loopback_gave_up = None  # why this run stopped trying loopback, if it did
+    # loopback opens but hears nothing (see _SilentLoopbackCheck). Remembered,
+    # so it only has to be found out once rather than after every switch.
+    loopback_silent = bool(config.get("loopback_silent"))
     while not stop_event.is_set():
+        if loopback_silent and _loopback_wanted() and loopback_gave_up is None:
+            if not _read_loop_everything_else(stop_event):
+                loopback_gave_up = "it only returns silence on this PC"
+                _remember_silent_loopback(False)
+            elif not stop_event.is_set():
+                time.sleep(0.5)  # that stream ended by itself: reopen it
+            continue
         fallback_reason = None
         use_loopback = _loopback_wanted() and loopback_gave_up is None
         if use_loopback:
@@ -911,7 +1033,13 @@ def _capture_loop_system(stop_event):
         loopback_open_failures = 0
 
         if use_loopback:
-            consecutive_errors = _read_loop_loopback(stream, stop_event, rate, channels)
+            silent_check = _silent_loopback_check(info["name"])
+            consecutive_errors = _read_loop_loopback(stream, stop_event, rate, channels, silent_check)
+            if silent_check.tripped:
+                loopback_silent = True
+                _remember_silent_loopback(True)
+                print("[audio] programs are playing but the cable's loopback only returns "
+                      "silence; capturing all programs' audio directly instead")
         else:
             consecutive_errors = _read_loop_recording(stream, stop_event)
 
@@ -1673,6 +1801,7 @@ def restart_capture(new_mode=None, new_target_names=None, new_method=None):
         config["capture_target_names"] = new_target_names
     if new_method is not None:
         config["capture_method"] = new_method
+        config["loopback_silent"] = False  # asked for again: find out afresh
     if new_mode is not None or new_target_names is not None or new_method is not None:
         save_config(config)
     with _source_lock:

@@ -611,6 +611,30 @@ class SpeakerManager:
         self.start_stream(uid, zone, base_url)
         return True
 
+    def reclaim_all(self, base_url):
+        """The dashboard's big button: every switched-on speaker back to PC
+        audio, whatever took it over (a TV, another app) -- including one
+        that still claims to be playing our stream but has gone quiet.
+        Returns the names of the speakers (or groups) now sent the stream."""
+        with self._lock:
+            items = list(self.speakers.items())
+        done, names = set(), []
+        for uid, zone in items:
+            if not config["speakers"].get(uid, {}).get("enabled", True):
+                continue
+            try:
+                group = _effective_zone(zone).uid
+            except Exception as e:
+                print(f"[sonos] couldn't reach {getattr(zone, 'player_name', uid)}: {e}")
+                continue
+            self._other_source.pop(uid, None)
+            if group in done:
+                continue  # grouped speakers share one stream: start it once
+            done.add(group)
+            if self.start_stream(uid, zone, base_url):
+                names.append(zone.player_name)
+        return names
+
     def request_rescan(self):
         """One immediate discovery pass, plus a nudge for the on_demand
         loop (which is otherwise idle). Returns rediscover()'s status."""
@@ -637,8 +661,10 @@ class SpeakerManager:
             _effective_zone(zone).play_uri(url, meta=_track_metadata(_current_track_title()))
             self.streams[uid] = True
             print(f"[sonos] streaming to {zone.player_name}")
+            return True
         except Exception as e:
             print(f"[sonos] failed to start stream on {zone.player_name}: {e}")
+            return False
 
     def stop_all(self):
         """Stop our stream on every speaker it's playing on (quit path)."""

@@ -146,6 +146,12 @@ chose **Recording device** under Advanced > Capture method. Then PC2Sonos
 reads the cable's recording side, which Windows labels a microphone, and
 the dashboard tells you so.
 
+On a few PCs, loopback of the cable returns only silence even while programs
+are playing into it. PC2Sonos notices this after a few seconds and captures
+every program's audio directly instead (Windows' "process loopback", also not
+microphone access). That includes programs set to play to a device other than
+the cable.
+
 **On macOS, the indicator stays on**, because macOS treats reading from
 BlackHole as microphone access and has no loopback equivalent. It still
 only carries your Mac's own audio.

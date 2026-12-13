@@ -259,6 +259,10 @@ STYLE_BLOCK = """
   .stat-value.good { color:#4caf50; }
   .stat-value.warn { color:#e0a030; }
 
+  #takeBack { display:block; width:100%; padding:18px; font-size:20px; font-weight:700;
+    background:#1db954; color:#04210f; border:0; border-radius:12px; cursor:pointer; }
+  #takeBack:hover { background:#21d160; }
+  #takeBack:disabled { opacity:.6; cursor:wait; }
   /* platformBanner's two states: something actually needs fixing (warn,
      the original orange) vs. just worth knowing (info, calm blue) -- see
      checkPlatform(). A permission granted + working is NOT the same as
@@ -497,6 +501,11 @@ DASHBOARD_HTML = """
     </div>
   </div>
   <a href="{{donate_url}}" target="_blank" class="donate-link">&hearts; Support this project</a>
+</div>
+
+<div class="card">
+  <button id="takeBack" onclick="takeBack()">Play PC audio on Sonos</button>
+  <div id="takeBackStatus" style="font-size:13px; color:#888; margin-top:8px; text-align:center;">Takes your speakers back if a TV or another app has taken them over.</div>
 </div>
 
 <div class="card" id="platformBanner" style="display:none;">
@@ -935,6 +944,14 @@ async function refresh(){
     return;
   }
   const streaming = data.filter(s => s.streaming).length;
+  const taken = data.filter(s => s.enabled && s.other_source);
+  if (Date.now() > takeBackQuietUntil) {
+    const note = document.getElementById('takeBackStatus');
+    note.style.color = taken.length ? '#f0b050' : '#888';
+    note.textContent = taken.length
+      ? taken.map(s => s.name + ' is on ' + s.other_source).join(', ') + '. Press to switch back.'
+      : 'Takes your speakers back if a TV or another app has taken them over.';
+  }
   statStreaming.textContent = streaming + ' / ' + data.length;
   statStreaming.className = 'stat-value ' + (streaming > 0 ? 'good' : 'warn');
   data.forEach(s => {
@@ -965,6 +982,24 @@ async function refresh(){
     el.appendChild(div);
   });
   paintAllRanges();
+}
+let takeBackQuietUntil = 0;  // leave the button's answer on screen for a moment
+async function takeBack(){
+  const button = document.getElementById('takeBack');
+  const note = document.getElementById('takeBackStatus');
+  button.disabled = true;
+  takeBackQuietUntil = Date.now() + 6000;
+  note.style.color = '#888';
+  note.textContent = 'Switching...';
+  try {
+    const d = await (await fetch('/api/take_over', {method:'POST'})).json();
+    note.textContent = d.ok ? 'PC audio is back on ' + d.speakers.join(', ') + '.'
+      : 'No speaker could be switched. Check that one is turned on below.';
+  } catch (e) {
+    note.textContent = 'Could not reach PC2Sonos.';
+  }
+  button.disabled = false;
+  refresh();
 }
 async function reclaim(uid){
   await fetch('/api/speaker/' + uid + '/reclaim', {method:'POST'});
@@ -1381,6 +1416,8 @@ function showCaptureMethodStatus(d){
     el.textContent = 'Currently mixing selected apps (see Audio source above), which is separate from this setting.';
   } else if (c.method === 'loopback') {
     el.textContent = 'In use: loopback capture' + rate + '.';
+  } else if (c.method === 'process') {
+    el.textContent = 'Windows returned silence from the virtual cable, so all programs are being captured directly instead' + rate + '. The microphone is not used.';
   } else if (c.fallback_reason) {
     el.style.color = '#e0a030';
     el.textContent = 'Loopback could not be used (' + c.fallback_reason + '), so the recording device is in use instead' + rate + '. Windows will show the mic as in use.';
@@ -1979,6 +2016,15 @@ def api_reclaim_speaker(uid):
     if not speaker_mgr.reclaim(uid, base_url):
         return jsonify({"ok": False, "error": "unknown speaker"}), 404
     return jsonify({"ok": True})
+
+
+@app.route("/api/take_over", methods=["POST"])
+def api_take_over():
+    """Put every switched-on speaker back on PC audio in one press. Only the
+    speakers: the PC's own sound settings are left as they are."""
+    base_url = f"http://{get_lan_ip()}:{config['http_port']}"
+    names = speaker_mgr.reclaim_all(base_url)
+    return jsonify({"ok": bool(names), "speakers": names})
 
 
 @app.route("/api/sonos_seed", methods=["GET", "POST"])
