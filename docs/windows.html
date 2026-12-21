@@ -18,7 +18,7 @@
 <body>
 <header class="site"><div class="wrap">
   <a class="brand" href="index.html">PC2Sonos</a>
-  <nav><a href="index.html">Home</a><a href="download.html">Download</a><a href="windows.html" aria-current="page">Windows</a><a href="mac.html">Mac</a><a href="guides.html">Guides</a><a href="faq.html">FAQ</a></nav>
+  <nav><a href="index.html">Home</a><a href="download.html">Download</a><a href="windows.html" aria-current="page">Windows</a><a href="guides.html">Guides</a><a href="faq.html">FAQ</a></nav>
 </div></header>
 <main><div class="wrap">
 
@@ -28,15 +28,13 @@
   <a class="btn" id="dl" href="download.html">Download free</a>
   <a class="btn secondary" href="https://github.com/Austinshu/PC2Sonos">View on GitHub</a>
 </div>
-<p class="note" id="dlnote">Windows 10 or newer, macOS 12 or newer. No account needed.</p>
+<p class="note" id="dlnote">Windows 10 or newer. No account needed.</p>
 <script>
 (function () {
   var ua = navigator.userAgent || "", btn = document.getElementById("dl"), note = document.getElementById("dlnote");
   if (/Windows/i.test(ua)) {
     btn.href = "https://github.com/Austinshu/PC2Sonos/releases/latest/download/PC2Sonos-Setup.exe"; btn.textContent = "Download for Windows";
-    note.innerHTML = 'Free for Windows 10 and 11. On a Mac? <a href="download.html">Get the Mac version</a>.';
-  } else if (/Macintosh|Mac OS X/i.test(ua)) {
-    btn.href = "download.html#mac"; btn.textContent = "Download for Mac";
+    note.innerHTML = 'Free for Windows 10 and 11.';
   }
 })();
 </script>

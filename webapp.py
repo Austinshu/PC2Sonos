@@ -263,13 +263,7 @@ STYLE_BLOCK = """
     background:#1db954; color:#04210f; border:0; border-radius:12px; cursor:pointer; }
   #takeBack:hover { background:#21d160; }
   #takeBack:disabled { opacity:.6; cursor:wait; }
-  /* platformBanner's two states: something actually needs fixing (warn,
-     the original orange) vs. just worth knowing (info, calm blue) -- see
-     checkPlatform(). A permission granted + working is NOT the same as
-     nothing to say, so this banner stays visible either way on macOS
-     instead of disappearing the moment there's no error left to show. */
   #platformBanner.banner-warn { background:#3a2a10; border:1px solid #6b4a12; }
-  #platformBanner.banner-info { background:#12233a; border:1px solid #1f3f6b; }
 
   /* update banner: one compact row (text + Download) with the release notes
      tucked behind a "What's new" toggle, so it stays a single line until
@@ -456,14 +450,6 @@ STYLE_BLOCK = """
 </style>
 """
 
-BLACKHOLE_CREDIT_LINE = """
-<div style="font-size:11px; color:#666; text-align:center; margin-top:4px;">
-  Uses <a href="https://existential.audio/blackhole/" target="_blank" style="color:#888;">BlackHole</a>
-  by Existential Audio (free, open source) as the virtual audio device &mdash; not affiliated with
-  PC2Sonos. macOS support contributed by Michael Shapiro.
-</div>
-"""
-
 VB_CREDIT_LINE = """
 <div style="font-size:11px; color:#666; text-align:center; margin-top:4px;">
   Uses <a href="https://vb-audio.com/Cable/" target="_blank" style="color:#888;">VB-CABLE</a>
@@ -606,7 +592,7 @@ DASHBOARD_HTML = """
     <label style="margin-bottom:2px;">Volume</label>
     <details class="info-toggle">
       <summary>&#9432; What does this do?</summary>
-      <div class="card-desc">{% if direct_speaker_volume %}This is your PC speakers' own Windows volume: the same setting as your speakers' entry under Settings &gt; System &gt; Sound, so what you see here is exactly what they're set to. Windows' volume keys and taskbar slider can't reach it while PC2Sonos runs, because they control the virtual cable instead. With more than one PC speaker ticked above, each one gets its own slider, because headphones and speakers need very different settings. This only affects your PC speakers &mdash; each Sonos speaker has its own volume in the Sonos speakers card at the top. (If an aux/line-out speaker is still too quiet at 100%, there's a separate boost under Advanced.){% else %}How loud PC2Sonos plays the delayed audio through the device above, on top of your Mac's own volume for it. 100% is the original level and lower turns it down. This only affects your PC speakers &mdash; each Sonos speaker has its own volume in the Sonos speakers card at the top. (If an aux/line-out speaker is still too quiet with that turned up, there's a separate boost under Advanced.){% endif %}</div>
+      <div class="card-desc">{% if direct_speaker_volume %}This is your PC speakers' own Windows volume: the same setting as your speakers' entry under Settings &gt; System &gt; Sound, so what you see here is exactly what they're set to. Windows' volume keys and taskbar slider can't reach it while PC2Sonos runs, because they control the virtual cable instead. With more than one PC speaker ticked above, each one gets its own slider, because headphones and speakers need very different settings. This only affects your PC speakers &mdash; each Sonos speaker has its own volume in the Sonos speakers card at the top. (If an aux/line-out speaker is still too quiet at 100%, there's a separate boost under Advanced.){% else %}How loud PC2Sonos plays the delayed audio through the device above, on top of the computer's own volume for it. 100% is the original level and lower turns it down. This only affects your PC speakers &mdash; each Sonos speaker has its own volume in the Sonos speakers card at the top. (If an aux/line-out speaker is still too quiet with that turned up, there's a separate boost under Advanced.){% endif %}</div>
     </details>
     {% if direct_speaker_volume %}<div id="speakerVolumes" style="display:flex; flex-direction:column; gap:8px;"></div>{% endif %}
     <div style="display:{% if direct_speaker_volume %}none{% else %}flex{% endif %}; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -852,8 +838,7 @@ DASHBOARD_HTML = """
     </div>
   </div>
 </details>
-""" + (BLACKHOLE_CREDIT_LINE if sys.platform == "darwin"
-       else LINUX_CREDIT_LINE if sys.platform.startswith("linux") else VB_CREDIT_LINE) + """
+""" + (LINUX_CREDIT_LINE if sys.platform.startswith("linux") else VB_CREDIT_LINE) + """
 
 <div class="modal-overlay" id="diagModal">
   <div class="modal-box">
@@ -1462,19 +1447,14 @@ async function checkDonatePrompt(){
 }
 let _platformAction = null;
 async function checkPlatform(){
-  // Only ever shows on macOS. Two different states, not one: something
-  // actually broken (BlackHole missing, permission denied -- capture
-  // silently produces nothing, with no error anywhere else) vs. nothing
-  // broken but still worth explaining (the Microphone indicator staying
-  // lit the whole time PC2Sonos runs, which is expected -- see the
-  // info branch below -- but looks alarming with zero context).
+  // Only shows when something is wrong or degraded.
   try {
     const res = await fetch('/api/platform_status');
     const s = await res.json();
     const banner = document.getElementById('platformBanner');
     const text = document.getElementById('platformText');
     const btn = document.getElementById('platformButton');
-    banner.classList.remove('banner-warn', 'banner-info');
+    banner.classList.remove('banner-warn');
     if (s.platform === 'linux') {
       // only when something is wrong: our virtual output couldn't be made
       banner.classList.add('banner-warn');
@@ -1483,46 +1463,19 @@ async function checkPlatform(){
       banner.style.display = s.capture_device_present ? 'none' : 'block';
       return;
     }
-    if (s.platform !== 'darwin') {
-      // Windows: nothing to say while loopback is working. The one case
-      // worth a banner is loopback having quietly fallen back to the
-      // recording device, because that brings back the microphone
-      // indicator this app otherwise no longer causes -- explain it,
-      // rather than leaving the person to wonder why it's lit again.
-      const c = s.capture || {};
-      if (s.platform === 'win32' && c.configured === 'loopback' && c.method === 'recording' && c.fallback_reason) {
-        banner.classList.add('banner-warn');
-        text.textContent = `PC2Sonos couldn't use loopback capture (${c.fallback_reason}), so it is reading the virtual cable as a recording device instead. Audio works normally, but Windows will show the microphone as in use while PC2Sonos runs. That is the cable, not your real microphone.`;
-        btn.style.display = 'none';
-        banner.style.display = 'block';
-      } else {
-        banner.style.display = 'none';
-      }
-      return;
-    }
-    if (!s.capture_device_present) {
+    // Windows: nothing to say while loopback is working. The one case
+    // worth a banner is loopback having quietly fallen back to the
+    // recording device, because that brings back the microphone
+    // indicator this app otherwise no longer causes -- explain it,
+    // rather than leaving the person to wonder why it's lit again.
+    const c = s.capture || {};
+    if (s.platform === 'win32' && c.configured === 'loopback' && c.method === 'recording' && c.fallback_reason) {
       banner.classList.add('banner-warn');
-      text.textContent = 'BlackHole (the virtual audio device PC2Sonos captures from) is not installed. Install it with: brew install --cask blackhole-2ch';
-      btn.style.display = 'inline-block';
-      btn.textContent = 'Open BlackHole website';
-      _platformAction = () => window.open('https://existential.audio/blackhole/', '_blank');
-      banner.style.display = 'block';
-    } else if (['denied', 'restricted', 'not determined'].includes(s.microphone_permission)) {
-      banner.classList.add('banner-warn');
-      text.textContent = 'macOS is blocking audio capture (Microphone permission for PC2Sonos is ' + s.microphone_permission + '). BlackHole counts as a microphone. Turn on PC2Sonos under System Settings > Privacy & Security > Microphone, then quit and reopen PC2Sonos.';
-      btn.style.display = 'inline-block';
-      btn.textContent = 'Open Microphone Settings';
-      _platformAction = () => fetch('/api/microphone_settings', {method:'POST'});
-      banner.style.display = 'block';
-    } else {
-      // permission is fine and audio is flowing -- nothing to FIX, but
-      // the Microphone indicator being lit the entire time this runs is
-      // real and needs an explanation, not silence, or it just looks
-      // like the app is spying (see webapp.api_platform_status)
-      banner.classList.add('banner-info');
-      text.textContent = `macOS may show a Microphone indicator the whole time PC2Sonos runs -- that's expected, not a bug: reading from BlackHole (the virtual audio device this app streams your system audio through) counts as "Microphone" access to macOS, even though BlackHole only ever carries your Mac's own audio, never your room or your voice. Your real microphone is never touched -- not even by auto-calibration, which measures Sonos's own playback clock instead of listening to the room.`;
+      text.textContent = `PC2Sonos couldn't use loopback capture (${c.fallback_reason}), so it is reading the virtual cable as a recording device instead. Audio works normally, but Windows will show the microphone as in use while PC2Sonos runs. That is the cable, not your real microphone.`;
       btn.style.display = 'none';
       banner.style.display = 'block';
+    } else {
+      banner.style.display = 'none';
     }
   } catch (e) {}
 }
@@ -1867,7 +1820,7 @@ def dashboard():
     return _linux_wording(page) if sys.platform.startswith("linux") else page
 
 
-# (Windows/macOS wording, Linux wording) pairs applied to the dashboard on
+# (Windows wording, Linux wording) pairs applied to the dashboard on
 # Linux only. test_linux.py checks every left-hand side is still on the page.
 _LINUX_WORDING = (
     ("Windows sound output", "Sound output"),
@@ -1875,7 +1828,6 @@ _LINUX_WORDING = (
      "PC2Sonos needs the computer's default output set to its own virtual output, named PC2Sonos."),
     ("Windows is currently playing to: ", "Sound is currently going to: "),
     ("including PC2Sonos's own VB-Cable", "including PC2Sonos's own"),
-    ("on top of your Mac's own volume for it", "on top of the computer's own volume for it"),
     ("and Windows' volume up", "and the system volume up"),
     ("In Windows, open Settings &gt; System &gt; Sound &gt; your microphone &gt; Properties and raise "
      "<b>Input volume</b> to 100, and turn on <b>Microphone Boost</b> under Additional device "
@@ -2128,7 +2080,7 @@ def api_level():
 def api_now_playing():
     """What Windows itself currently shows as "now playing" (taskbar/
     lock-screen media controls) -- Windows-only, see now_playing.py for
-    why this can't work the same way on macOS. This is a query, not a
+    what it relies on. This is a query, not a
     guarantee of what's actually going to Sonos right now (e.g. in per-
     app capture mode the selected app and the system's media session
     aren't necessarily the same thing) -- it's a convenience display,
@@ -2337,10 +2289,6 @@ def api_default_output():
             from windows_audio import current_default_playback_name
             name = current_default_playback_name()
             return name, "cable in" in name.lower()   # "CABLE Input" or "CABLE In 16ch"
-        if sys.platform == "darwin":
-            from macos_audio import current_default_output
-            name = current_default_output()[1]
-            return name, config["capture_device_substr"].lower() in name.lower()
         if sys.platform.startswith("linux"):
             import linux_audio
             node, description = linux_audio.current_default_output()
@@ -2358,12 +2306,6 @@ def api_default_output():
                 if sys.platform == "win32":
                     from windows_audio import ensure_cable_is_default
                     message = ensure_cable_is_default()
-                elif sys.platform == "darwin":
-                    from macos_audio import ensure_blackhole_is_default
-                    changed, message, previous = ensure_blackhole_is_default(config["capture_device_substr"])
-                    if changed and previous:
-                        config["previous_default_output"] = previous
-                        save_config(config)
                 elif sys.platform.startswith("linux"):
                     import linux_audio
                     message = linux_audio.activate(config, save_config, manage=True)
@@ -2385,23 +2327,11 @@ def api_default_output():
 
 @app.route("/api/platform_status")
 def api_platform_status():
-    """macOS-specific health the dashboard can't otherwise see: is the
-    capture device (BlackHole) present, and has macOS granted the
-    audio-input permission that reading from it requires (without it
-    CoreAudio delivers silence with no error). On Windows both report
-    n/a."""
+    """Is the capture device there, and how the audio is being read."""
     from audio_engine import find_device_index, get_capture_status
     idx, _ = find_device_index(config["capture_device_substr"], want_input=True)
-    mic = "n/a"
-    if sys.platform == "darwin":
-        try:
-            from macos_app import microphone_status
-            mic = microphone_status()
-        except Exception as e:
-            mic = f"unknown ({e})"
     return jsonify({"platform": sys.platform, "capture_device_present": idx is not None,
                     "capture_device_substr": config["capture_device_substr"],
-                    "microphone_permission": mic,
                     # how the audio is actually being read right now (Windows: loopback
                     # vs. the microphone-class recording device) -- see /api/capture_method
                     "capture": get_capture_status()})
@@ -2413,7 +2343,7 @@ def api_capture_method():
     microphone access) or as a recording device (the original method,
     which Windows treats as the microphone). `capture` reports what is
     actually in use, which differs from `configured` whenever loopback
-    had to fall back. Not applicable on macOS (`supported` is false and
+    had to fall back. Not applicable on Linux (`supported` is false and
     the dashboard hides the control there)."""
     from audio_backend import BACKEND
     from audio_engine import get_capture_status
@@ -2432,16 +2362,6 @@ def api_capture_method():
     return jsonify({"ok": True, "supported": BACKEND == "pyaudiowpatch",
                     "configured": config.get("capture_method"),
                     "capture": get_capture_status()})
-
-
-@app.route("/api/microphone_settings", methods=["POST"])
-def api_microphone_settings():
-    try:
-        from macos_app import open_microphone_settings
-        open_microphone_settings()
-        return jsonify({"ok": True})
-    except Exception as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
 
 
 @app.route("/api/update_status")

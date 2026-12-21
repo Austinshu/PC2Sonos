@@ -2,13 +2,13 @@
 pipewire-pulse), using its own command-line tools: pactl, parec and pacat
 (the pulseaudio-utils package).
 
-PortAudio, which the Windows and macOS builds go through, only speaks ALSA
+PortAudio, which the Windows build goes through, only speaks ALSA
 on current Debian/Ubuntu, so it can't see the server's monitor sources --
 the thing that carries "what is playing right now". The command-line tools
 work the same against both servers and need no Python binding.
 
 The design matches the other platforms: PC2Sonos adds a virtual output
-(a null sink named "PC2Sonos", standing in for VB-CABLE / BlackHole), makes
+(a null sink named "PC2Sonos", standing in for VB-CABLE), makes
 it the default so apps play into it, captures its monitor, and plays the
 delayed copy to the real output. No root, and nothing is written to the
 system's sound configuration: the virtual output disappears on quit (or at

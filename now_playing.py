@@ -6,11 +6,6 @@ connection at all -- unlike pushing metadata into the Sonos stream itself
 (which would need a reconnect, and an audible blip, every time a track
 changes), this is a pure read of state Windows already tracks, no
 different from asking "what does the taskbar show right now."
-
-Not available on macOS -- there's no equivalent public API there (only
-the private, undocumented MediaRemote framework), so get_now_playing()
-always returns None on that platform rather than reach for something
-that could break silently on a future OS update.
 """
 
 import asyncio

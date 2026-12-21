@@ -1,7 +1,6 @@
 # PC2Sonos
 
 <img alt="Windows" title="Windows 10 or newer" src="https://img.shields.io/badge/Windows-10%2B-0078D6?logo=windows&logoColor=white">
-<img alt="macOS" title="macOS 12.0 (Monterey) or newer" src="https://img.shields.io/badge/macOS-12.0%2B-000000?logo=apple&logoColor=white">
 <img alt="Linux" title="Debian 12 or newer, Ubuntu 22.04 or newer" src="https://img.shields.io/badge/Debian%20%7C%20Ubuntu-supported-A81D33?logo=linux&logoColor=white">
 
 PC2Sonos plays your computer's audio on your Sonos speakers, in sync with
@@ -14,6 +13,10 @@ software can remove it. So if your PC speakers and your Sonos play together,
 you hear everything twice. In that case play through Sonos only, or hold the
 PC speakers back by setting `"local_delay_ms"` in `config.json` and
 restarting PC2Sonos.
+
+**macOS isn't supported.** PC2Sonos is a Windows program, with Debian and
+Ubuntu support too, and I can't maintain a Mac version. Someone else is very
+welcome to take that on.
 
 ## What it does
 
@@ -39,14 +42,6 @@ and run it. It installs the free VB-Audio Virtual Cable, sets it as your
 default playback device, adds the firewall rules Sonos needs, and starts
 PC2Sonos. Uninstall it from Settings > Apps like anything else.
 
-**macOS 12 or newer:** download the `.dmg` for your Mac (Apple Silicon or
-Intel) from the same page and drag PC2Sonos to Applications. The app isn't
-notarized, so the first launch shows "Apple could not verify PC2Sonos is
-free of malware": click Done, then System Settings > Privacy & Security >
-**Open Anyway** (on macOS 14 and older, right-click the app > Open). It
-then offers to install the free BlackHole audio driver and asks for
-Microphone access. See [macOS](#macos) for why.
-
 **Debian 12+ or Ubuntu 22.04+:** there's no package yet; install from
 source:
 
@@ -59,7 +54,7 @@ See [Debian and Ubuntu](#debian-and-ubuntu).
 
 Then open the dashboard, turn on the Sonos speakers you want, play
 something. That's the whole setup. From then on
-PC2Sonos starts quietly at login, in the system tray or menu bar.
+PC2Sonos starts quietly at login, in the system tray.
 
 What's new in each version is on the
 [Releases](https://github.com/Austinshu/PC2Sonos/releases) page.
@@ -73,7 +68,7 @@ the same setting as in Settings > System > Sound. It's on the dashboard
 because Windows' volume keys can't reach your speakers while PC2Sonos runs;
 they control the virtual cable instead. A few headsets report a volume that
 Windows can't change (only their own knob does); for those, the slider is
-PC2Sonos's own volume for that device. On macOS and Linux it's one PC2Sonos
+PC2Sonos's own volume for that device. On Linux it's one PC2Sonos
 volume for the computer's speakers. Sonos speakers have their own volume
 sliders.
 
@@ -120,9 +115,7 @@ reaches it directly and finds the rest from it.
 **Password.** The dashboard has no password by default. To add one, put it
 on the first line of a file called `dashboard_password.txt` in the
 PC2Sonos data folder (`%ProgramData%\PC2Sonos` on Windows,
-`~/Library/Application Support/PC2Sonos` on macOS, `~/.config/PC2Sonos` on
-Linux). This keeps housemates
-and guests out, but it isn't strong security: it's sent over plain HTTP,
+`~/.config/PC2Sonos` on Linux). This keeps housemates and guests out, but it isn't strong security: it's sent over plain HTTP,
 and the audio stream itself stays open because Sonos can't log in.
 
 **Other websites.** With or without a password, the dashboard refuses
@@ -148,10 +141,6 @@ are playing into it. PC2Sonos notices this after a few seconds and captures
 every program's audio directly instead (Windows' "process loopback", also not
 microphone access). That includes programs set to play to a device other than
 the cable.
-
-**On macOS, the indicator stays on**, because macOS treats reading from
-BlackHole as microphone access and has no loopback equivalent. It still
-only carries your Mac's own audio.
 
 **On Linux, no.** PC2Sonos records the *monitor* of its own virtual output,
 which only carries what your computer is playing. Some desktops show a
@@ -185,27 +174,6 @@ folder you cloned, so keep it.
 Linux support is new and has been tested on virtual sound devices only, so
 reports from real hardware are very welcome.
 
-## macOS
-
-PC2Sonos on macOS works the same way, with
-[BlackHole 2ch](https://existential.audio/blackhole/) (free, open source)
-in place of VB-Audio Virtual Cable. It makes BlackHole the default output
-while it runs and puts your previous output back when you quit from the
-menu bar. It starts at login through Login Items. Picking individual apps
-to stream isn't available on macOS yet.
-
-To install from source instead of the `.dmg`:
-
-```bash
-git clone https://github.com/Austinshu/PC2Sonos.git && cd PC2Sonos
-./install.sh
-```
-
-`install.sh` installs BlackHole through Homebrew if needed, sets up a
-virtualenv, adds a firewall rule if the firewall is on, runs the app once
-so macOS shows the Microphone prompt, and installs a LaunchAgent.
-`./uninstall.sh` reverses it.
-
 ## Running from source on Windows
 
 For working on PC2Sonos itself:
@@ -219,7 +187,7 @@ For working on PC2Sonos itself:
 
 `build_installer.ps1` builds `PC2Sonos-Setup.exe`, the one-download
 installer that bundles VB-Audio Virtual Cable and the uninstaller.
-`test_logic.py`, `test_macos.py` and `test_linux.py` run without audio
+`test_logic.py` and `test_linux.py` run without audio
 hardware or a Sonos. `test_linux_live.py` runs against a real
 PulseAudio/PipeWire server and changes its default output while it runs; CI
 uses it.
@@ -240,12 +208,6 @@ terms for bundling it with free or commercial applications, which ask that
 you can see it's VB-Audio's product and know you're free to donate for it.
 If PC2Sonos is useful to you, please consider donating to VB-Audio too.
 
-On macOS, PC2Sonos uses **BlackHole** by Existential Audio Inc.
-(https://existential.audio/blackhole/, GPL-3.0). It's a separate driver
-PC2Sonos talks to through CoreAudio, not bundled or linked. The macOS
-support was contributed by **Michael Shapiro**
-([Shap-Code](https://github.com/Shap-Code)).
-
 PC2Sonos's own capture, streaming and calibration code was written from
 scratch and doesn't use or derive from other projects' source code, such as
 the GPL-licensed "Stream What You Hear".
@@ -255,8 +217,8 @@ the GPL-licensed "Stream What You Hear".
 - `main.py`: entry point that wires everything together
 - `audio_engine.py`: captures the virtual cable, plays the delayed copy to
   your PC speakers, and feeds the Sonos streams
-- `audio_backend.py`: one audio interface over pyaudiowpatch (Windows),
-  sounddevice (macOS) and the sound server (Linux)
+- `audio_backend.py`: one audio interface over pyaudiowpatch (Windows)
+  and the sound server (Linux)
 - `per_app_audio.py`: per-app capture on Windows
 - `file_playback.py`: the "play a file or an external device" source
 - `sonos_ctl.py`: Sonos discovery and control, plus the watchdog that
@@ -267,8 +229,6 @@ the GPL-licensed "Stream What You Hear".
 - `config.py`: settings (`C:\ProgramData\PC2Sonos\config.json` on Windows)
 - `windows_audio.py` / `windows_firewall.py`: default output device,
   speaker volume and firewall rules on Windows
-- `macos_audio.py` / `macos_firewall.py` / `macos_app.py`: the macOS
-  counterparts, plus the Microphone permission and Login Items
 - `linux_audio.py`: the PulseAudio/PipeWire capture, playback and virtual
   output on Linux
 - `updater.py` / `version.py`: the once-per-launch update check
@@ -276,8 +236,7 @@ the GPL-licensed "Stream What You Hear".
 - `tray_icon.py`: the system tray icon
 - `setup_installer.py` / `uninstall.py` / `build_installer.ps1` /
   `install.ps1`: the Windows installer, uninstaller and dev setup
-- `install.sh` / `uninstall.sh` / `build_macos_app.sh`: macOS install and
-  app build
-- `install_linux.sh` / `uninstall_linux.sh`: Debian and Ubuntu install
-- `test_logic.py` / `test_macos.py` / `test_linux.py`: tests that run
+- `install.sh` / `uninstall.sh`, `install_linux.sh` / `uninstall_linux.sh`:
+  Debian and Ubuntu install
+- `test_logic.py` / `test_linux.py`: tests that run
   without audio hardware
