@@ -34,9 +34,8 @@
 <ol class="steps">
   <li>Install PC2Sonos and turn on your Sonos speakers in its dashboard.</li>
   <li>Play some music.</li>
-  <li>Press <strong>Auto</strong> next to the sync delay. PC2Sonos reads Sonos's own playback clock and sets the delay. No microphone is involved.</li>
 </ol>
-<p>You can also drag the delay slider by ear until the echo disappears.</p>
+<p>That's all. The delay is already set to line the two up. If you still hear a slight echo on your setup, set <code>local_delay_ms</code> in PC2Sonos's <code>config.json</code> (milliseconds, 0 means none) and restart the app.</p>
 
 <div class="buttons">
   <a class="btn" id="dl" href="download.html">Download free</a>
@@ -58,7 +57,7 @@
 
 <h2>Still hearing an echo?</h2>
 <ul>
-  <li>Press <strong>Auto</strong> again while music is playing, or fine-tune the slider by ear.</li>
+  <li>Adjust <code>local_delay_ms</code> in <code>config.json</code> a little at a time until the echo disappears.</li>
   <li>Check that your computer's speakers are listed as a PC speaker output in PC2Sonos, not set as Windows' default device. The virtual cable should be the default.</li>
   <li>Make sure only PC2Sonos is sending audio to that Sonos, not AirPlay or the Sonos app at the same time.</li>
 </ul>
