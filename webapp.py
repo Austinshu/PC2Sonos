@@ -2576,13 +2576,18 @@ class _EncoderSink:
 # dependency. MP3 compression_level 0.25 is 256kbps, against 1536kbps for
 # WAV. "pad" is the filler sent ahead of the audio (see _pad_stream_start):
 # measured on a real speaker, MP3 took about 4.5s to start without it and
-# roughly 0.7-1.6s with 150KB; WAV took 0.3-1.1s. More filler didn't help,
-# and it did little for FLAC (1.2-2.2s, at half the data of WAV), which is
+# roughly 0.7-1.6s with 150KB; WAV took 0.3-1.1s. But 150KB is nearly all
+# the speaker waits for, so it started with almost no audio in hand (about
+# 0.4s) and every small hiccup was an audible cut-out -- uncompressed, on
+# the same speaker at the same moment, played clean. 90KB leaves it about
+# 1.5s of audio in reserve, which did play clean, for about a second more
+# delay. Don't raise this again to shave delay. More filler than 150KB
+# didn't help, and it did little for FLAC (1.2-2.2s, at half the data of WAV), which is
 # why FLAC is here but not offered.
 STREAM_FORMATS = {
     "wav": {"mimetype": "audio/wav", "kwargs": None, "pad": 0},
     "flac": {"mimetype": "audio/flac", "kwargs": {"format": "FLAC", "subtype": "PCM_16"}, "pad": 0},
-    "mp3": {"mimetype": "audio/mpeg", "pad": 150_000,
+    "mp3": {"mimetype": "audio/mpeg", "pad": 90_000,
             "kwargs": {"format": "MP3", "subtype": "MPEG_LAYER_III",
                        "compression_level": 0.25, "bitrate_mode": "CONSTANT"}},
 }

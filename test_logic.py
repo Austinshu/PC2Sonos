@@ -2269,6 +2269,9 @@ try:
         _mp3 += next(_gen)
     _gen.close()
     _pad = webapp.STREAM_FORMATS["mp3"]["pad"]
+    # more filler than this starts the speaker with almost no audio buffered:
+    # it cut out constantly on a real speaker at 150KB, and was clean at 90KB
+    assert 0 < _pad <= 90_000, _pad
     assert _mp3[:3] == b"ID3" and _mp3[10:10 + _pad] == bytes(_pad), "starts with filler a decoder skips"
     _audio_bytes = len(_mp3) - _pad - 10
     _dec = _sf_lb.SoundFile(_io_lb.BytesIO(_mp3))
