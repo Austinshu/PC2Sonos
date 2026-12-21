@@ -1392,7 +1392,10 @@ try:
     fake.fail_loopback_open = True
     chunks, status, _ = _capture_for(fake, 1.0, fast_sleep=True)
     n_fail = audio_engine._LOOPBACK_OPEN_FAILURES_BEFORE_FALLBACK
-    assert fake.opened == [1] * n_fail + [0], f"expected {n_fail} loopback attempts then the recording device, got {fake.opened}"
+    # the simulated error is "Invalid sample rate", so each attempt also tries the
+    # other usual rates (the cable's format may have changed under us)
+    n_tries = n_fail * len(audio_engine._CAPTURE_RATES)
+    assert fake.opened == [1] * n_tries + [0], f"expected {n_fail} loopback attempts then the recording device, got {fake.opened}"
     assert status["method"] == "recording" and "would not open" in status["fallback_reason"], status
     assert chunks, "audio must flow on the fallback device"
     print("  loopback that won't open -> recording device after retries OK")
@@ -2305,6 +2308,129 @@ for _f in ("mp3", "wav"):
     else:
         assert _n > webapp.STREAM_FORMATS["mp3"]["pad"], "the MP3 start-up filler and silence were sent"
 print("  the stream keeps flowing (silence) while nothing is playing OK")
+
+# A cable set to "studio quality" in Windows is captured at 96/176.4/192 kHz.
+# MP3 can't hold that (the encoder refused to start, so Sonos got nothing and
+# kept stopping -- seen in a user's diagnostics at 176400Hz); Sonos is sent
+# 44.1/48 kHz instead, filtered first so nothing folds down into the audible
+# range, and cutting cleanly across chunk boundaries.
+print("[test] capture rates above 48kHz are brought down for Sonos...")
+
+
+def _tone_at(rate, hz, seconds=1.0, amp=10000):
+    t = _np_rb.arange(int(rate * seconds)) / rate
+    mono = (_np_rb.sin(2 * _np_rb.pi * hz * t) * amp).astype(_np_rb.int16)
+    return _np_rb.repeat(mono[:, None], 2, axis=1)
+
+
+def _peak_level(pcm_bytes):
+    """Amplitude of what is in the audio (a single tone, or what's left of one)."""
+    x = _np_rb.frombuffer(pcm_bytes, dtype=_np_rb.int16).reshape(-1, 2)[2000:-2000, 0].astype(_np_rb.float64)
+    return float(_np_rb.sqrt(_np_rb.mean(x ** 2)) * _np_rb.sqrt(2))
+
+
+for _in_rate, _want_out in ((176400, 44100), (192000, 48000), (96000, 48000), (88200, 44100)):
+    _rs = webapp._StreamResampler(_in_rate, 2)
+    assert _rs.out_rate == _want_out, (_in_rate, _rs.out_rate)
+    _pcm = _tone_at(_in_rate, 1000)
+    _whole = _rs.process(_pcm.tobytes())
+    assert abs(len(_whole) // 4 - _in_rate // (_in_rate // _want_out)) < 80, "one in, the right number out"
+    assert 9700 < _peak_level(_whole) < 10300, f"the tone keeps its level, got {_peak_level(_whole):.0f}"
+    _rs = webapp._StreamResampler(_in_rate, 2)
+    _alias = _rs.process(_tone_at(_in_rate, 30000).tobytes())
+    _folded = _peak_level(_alias)
+    assert _folded < 100, f"{_in_rate}: a 30kHz tone folded down to {_folded:.0f} (should be gone)"
+    # same result however the capture happens to be cut into chunks
+    _rs = webapp._StreamResampler(_in_rate, 2)
+    _flat = _pcm.tobytes()
+    _pieces, _i, _sizes = [], 0, [1024, 777, 4096, 33, 2048]
+    while _i < len(_flat) // 4:
+        _n = _sizes[len(_pieces) % len(_sizes)]
+        _pieces.append(_rs.process(_flat[_i * 4:(_i + _n) * 4]))
+        _i += _n
+    _a = _np_rb.frombuffer(b"".join(_pieces), dtype=_np_rb.int16).astype(_np_rb.int32)
+    _b = _np_rb.frombuffer(_whole, dtype=_np_rb.int16).astype(_np_rb.int32)
+    _m = min(len(_a), len(_b))
+    assert _np_rb.abs(_a[:_m] - _b[:_m]).max() <= 1, "chunking must not change the sound"
+_odd = webapp._StreamResampler(50000, 2)  # no whole ratio: still comes out at a legal MP3 rate
+assert _odd.out_rate == 48000 and len(_odd.process(_tone_at(50000, 1000).tobytes())) > 0
+
+_cfg_rate = webapp.config["sample_rate"]
+try:
+    webapp.config["sample_rate"] = 176400
+    for _q in ("compressed", "full"):
+        webapp.config["sonos_stream_quality"] = _q
+        _f = "mp3" if _q == "compressed" else "wav"
+        with webapp.app.test_request_context(f"/stream/hi-rate.{_f}"):
+            _gen = webapp.app.view_functions["stream_wav"]("hi-rate", fmt=_f).response
+        _first = next(_gen) if _f == "wav" else b""
+        if _f == "wav":
+            assert _st.unpack("<I", _first[24:28])[0] == 44100, "the WAV header says the rate Sonos is sent"
+        _hi = _tone_at(176400, 440, seconds=3.0)
+        _hi_chunks = [_hi[_i:_i + 1024].tobytes() for _i in range(0, len(_hi), 1024)]
+
+        def _publish_hi():
+            for _c in _hi_chunks:
+                webapp.broadcaster.publish(_c)
+                time.sleep(0.001)
+
+        threading.Timer(0.2, _publish_hi).start()
+        _body = b""
+        _until = time.monotonic() + 8
+        while len(_body) < (260000 if _f == "mp3" else 200000) and time.monotonic() < _until:
+            _body += next(_gen)
+        _gen.close()
+        assert len(_body) > 100000, f"{_f}: the stream must carry sound at 176400Hz, got {len(_body)} bytes"
+        if _f == "mp3":
+            _dec = _sf_lb.SoundFile(_io_lb.BytesIO(_body))
+            assert _dec.samplerate == 44100, _dec.samplerate
+            _got = _dec.read(44100, dtype="int16")
+            _seg = _got[12000:36000, 0].astype(_np_rb.float64)
+            _spec = _np_rb.abs(_np_rb.fft.rfft(_seg * _np_rb.hanning(len(_seg)))) ** 2
+            _k = int(round(440 * len(_seg) / 44100))
+            assert _spec[_k - 3:_k + 4].sum() / _spec.sum() > 0.99, "the decoded MP3 is the 440Hz tone"
+finally:
+    webapp.config["sample_rate"] = _cfg_rate
+    webapp.config["sonos_stream_quality"] = "full"
+print("  OK")
+
+print("[test] a cable whose format changed under us is reopened at its new rate...")
+_saved_pa_rate = audio_engine._pa
+
+
+class _FormatChangedPA:
+    def __init__(self, real_rate=None, error="[Errno -9997] Invalid sample rate"):
+        self.real_rate, self.error, self.tried = real_rate, error, []
+
+    def open(self, **kw):
+        self.tried.append(kw["rate"])
+        if kw["rate"] != self.real_rate:
+            raise OSError(self.error)
+        return "stream"
+
+
+try:
+    audio_engine._pa = _FormatChangedPA(real_rate=176400)
+    assert audio_engine._open_capture_stream(3, 2, 48000) == ("stream", 176400)
+    assert audio_engine._pa.tried[0] == 48000, "the rate we were told is tried first"
+    audio_engine._pa = _FormatChangedPA(real_rate=48000)
+    assert audio_engine._open_capture_stream(3, 2, 48000) == ("stream", 48000) and audio_engine._pa.tried == [48000]
+    audio_engine._pa = _FormatChangedPA(real_rate=None)
+    try:
+        audio_engine._open_capture_stream(3, 2, 48000)
+        raise AssertionError("no rate works: it must still fail")
+    except OSError:
+        pass
+    audio_engine._pa = _FormatChangedPA(real_rate=44100, error="[Errno -9999] Unanticipated host error")
+    try:
+        audio_engine._open_capture_stream(3, 2, 48000)
+        raise AssertionError("an unrelated error must not trigger the guessing")
+    except OSError:
+        assert audio_engine._pa.tried == [48000]
+finally:
+    audio_engine._pa = _saved_pa_rate
+print("  OK")
+
 
 _saved_all = webapp.speaker_mgr.reclaim_all
 try:

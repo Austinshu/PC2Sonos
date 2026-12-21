@@ -912,6 +912,37 @@ def _read_loop_loopback(stream, stop_event, rate, channels, silent_check=None):
     return reader.errors
 
 
+# The rates Windows lets a sound device run at, most likely first.
+_CAPTURE_RATES = (48000, 44100, 96000, 88200, 192000, 176400, 32000)
+
+
+def _open_capture_stream(idx, channels, rate):
+    """Opens the capture stream and returns (stream, rate it really runs at).
+    If Windows says the rate is wrong -- someone changed the cable's format
+    in Sound settings while we were running, so the rate we were told earlier
+    is stale -- the other usual rates are tried before giving up, rather than
+    failing on the same stale rate until the app is restarted."""
+    def open_at(r):
+        return _pa.open(format=pyaudio.paInt16, channels=channels, rate=r,
+                        input=True, input_device_index=idx, frames_per_buffer=CHUNK)
+    try:
+        return open_at(rate), rate
+    except Exception as first:
+        if not any(sign in str(first) for sign in ("-9997", "-9992", "Invalid sample rate")):
+            raise
+        for alt in _CAPTURE_RATES:
+            if alt == rate:
+                continue
+            try:
+                stream = open_at(alt)
+            except Exception:
+                continue
+            print(f"[audio] the device would not open at {rate}Hz ({first}); "
+                  f"it is running at {alt}Hz now")
+            return stream, alt
+        raise
+
+
 def _remember_silent_loopback(silent):
     config["loopback_silent"] = silent
     from config import save_config
@@ -1005,8 +1036,7 @@ def _capture_loop_system(stop_event):
         channels = min(int(info.get("maxInputChannels", 2)), 2)
 
         try:
-            stream = _pa.open(format=pyaudio.paInt16, channels=channels, rate=rate,
-                               input=True, input_device_index=idx, frames_per_buffer=CHUNK)
+            stream, rate = _open_capture_stream(idx, channels, rate)
         except Exception as e:
             attempt += 1
             if use_loopback:

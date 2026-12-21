@@ -2691,6 +2691,59 @@ def _pad_stream_start(fmt, data, pad_bytes):
     return data
 
 
+# The highest rate sent to Sonos. A cable set to "studio quality" in Windows
+# (96, 176.4 or 192 kHz) is captured at that rate, but MP3 can't hold it (the
+# encoder refused to start: Sonos got nothing and the speaker kept stopping),
+# Sonos itself only reliably plays up to 48 kHz, and every extra kHz is more
+# Wi-Fi traffic. The PC speakers still get the full-rate capture.
+SONOS_MAX_RATE = 48000
+
+
+class _StreamResampler:
+    """Brings a capture above SONOS_MAX_RATE down to 44.1 or 48 kHz, in
+    chunks, with a proper low-pass first so nothing folds back into the
+    audible range. Usable from one thread, one stream."""
+
+    def __init__(self, in_rate, channels):
+        import numpy
+        self._np = numpy
+        self._channels = channels
+        self._in_rate = in_rate
+        if in_rate % 48000 == 0:
+            self.out_rate = 48000
+        elif in_rate % 44100 == 0:
+            self.out_rate = 44100
+        else:
+            self.out_rate = 48000  # no whole ratio: interpolate instead
+        self._factor = in_rate // self.out_rate if in_rate % self.out_rate == 0 else 0
+        self._state = None
+        self._tail = numpy.zeros((0, channels), dtype=numpy.float32)
+        if self._factor:
+            taps = 32 * self._factor + 1
+            n = numpy.arange(taps) - (taps - 1) / 2
+            cutoff = 0.45 / self._factor  # cycles per input sample: just under the new Nyquist
+            h = numpy.sinc(2 * cutoff * n) * numpy.kaiser(taps, 8.0)
+            self._h = (h / h.sum()).astype(numpy.float32)
+
+    def process(self, pcm):
+        np = self._np
+        if not self._factor:
+            out, self._state = audioop.ratecv(pcm, 2, self._channels, self._in_rate,
+                                              self.out_rate, self._state)
+            return out
+        x = np.frombuffer(pcm, dtype=np.int16).reshape(-1, self._channels).astype(np.float32)
+        buf = np.concatenate([self._tail, x]) if len(self._tail) else x
+        taps, step = len(self._h), self._factor
+        count = (len(buf) - taps) // step + 1 if len(buf) >= taps else 0
+        if count <= 0:
+            self._tail = buf
+            return b""
+        windows = np.lib.stride_tricks.sliding_window_view(buf, taps, axis=0)[::step][:count]
+        y = np.tensordot(windows, self._h, axes=([2], [0]))  # (count, channels)
+        self._tail = buf[count * step:]
+        return np.clip(np.rint(y), -32768, 32767).astype(np.int16).tobytes()
+
+
 class _StreamEncoder:
     """Turns the 16-bit PCM chunks of a live stream into FLAC or MP3 as they
     arrive. encode() returns whatever the encoder has finished so far, which
@@ -2747,11 +2800,17 @@ def stream_wav(uid, fmt="wav"):
         # picks up the new setting.
         mono = config.get("sonos_stream_quality") == "reduced" and channels == 2
 
+        resampler = None
+        out_rate = in_rate
+        if in_rate > SONOS_MAX_RATE and sample_width == 2:
+            resampler = _StreamResampler(in_rate, channels)
+            out_rate = resampler.out_rate
+
         encoder = None
         if fmt == "wav":
-            yield wav_header(in_rate, 1 if mono else channels, sample_width)
+            yield wav_header(out_rate, 1 if mono else channels, sample_width)
         else:
-            encoder = _StreamEncoder(fmt, in_rate, 1 if mono else channels, pad_bytes=pad_bytes)
+            encoder = _StreamEncoder(fmt, out_rate, 1 if mono else channels, pad_bytes=pad_bytes)
         sid, q = broadcaster.subscribe(maxlen=200)
         # Sonos pulls this over HTTP in real time. If this generator ever
         # falls a little behind for a moment -- a GC pause, another
@@ -2823,6 +2882,10 @@ def stream_wav(uid, fmt="wav"):
                         # usually run dry and stopped playing: restart it
                         # now, not at the watchdog's next routine tick
                         speaker_mgr.check_soon()
+                if resampler is not None:
+                    chunk = resampler.process(chunk)
+                    if not chunk:
+                        continue
                 if mono:
                     chunk = audioop.tomono(chunk, sample_width, 0.5, 0.5)
                 if encoder is not None:
