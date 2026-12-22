@@ -28,6 +28,7 @@ LISTEN_SECONDS = 8.0       # per reading
 SETTLE_SECONDS = 1.2       # after muting, before listening
 MIN_STRENGTH = 8.0         # an arrival this many times the background is real
 MAX_LAG_MS = 4500          # Low bandwidth is ~1.7s behind; leave room
+CLOSE_ENOUGH_MS = 25       # inaudible, and within what one reading can tell
 RATE = 16000               # analysis rate: plenty for timing, light on memory
 
 _status = {"state": "idle", "step": "", "message": "", "pc_ms": None, "sonos_ms": None,
@@ -166,7 +167,13 @@ def _heard(seconds=LISTEN_SECONDS, tries=2):
 
 def new_delay(current_ms, pc_heard_ms, sonos_heard_ms):
     """The delay that makes the PC speakers land with Sonos, given when each
-    was heard while the PC speakers were being held back `current_ms`."""
+    was heard while the PC speakers were being held back `current_ms`. Two
+    readings of the same room differ by a hundredth or two of a second (which
+    echo is strongest changes with the music), so a gap under CLOSE_ENOUGH_MS
+    is left alone: chasing it would move a good setting about every time
+    someone measures."""
+    if abs(sonos_heard_ms - pc_heard_ms) < CLOSE_ENOUGH_MS:
+        return int(current_ms)
     return int(max(0, min(4000, round((current_ms + sonos_heard_ms - pc_heard_ms) / 5.0) * 5)))
 
 
@@ -202,12 +209,12 @@ def _run():
         config["local_delay_auto"] = False
         save_config(config)
         gap = int(round(sonos - pc))
-        was = ("were already together" if abs(gap) < 15 else
+        was = ("and Sonos already land together" if abs(gap) < CLOSE_ENOUGH_MS else
                f"were {abs(gap)} ms {'ahead of' if gap > 0 else 'behind'} Sonos")
         print(f"[sync] microphone measurement: PC speakers heard at {pc:.0f}ms, Sonos at {sonos:.0f}ms "
               f"(delay was {current}ms); delay set to {delay}ms")
         _set(state="done", step="", sonos_ms=int(sonos), delay_ms=delay,
-             message=f"Your PC speakers {was}. The delay is now {delay} ms.")
+             message=f"Your PC speakers {was}. The delay is {'still' if delay == current else 'now'} {delay} ms.")
     except Exception as e:
         print(f"[sync] microphone measurement failed: {e}")
         _set(state="error", step="", message=str(e))

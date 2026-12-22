@@ -2828,7 +2828,8 @@ assert _sm.first_arrival(_sm.arrivals(_rng.normal(0, 800, _R * 8), _sent, 0, 0))
     "a microphone that can't hear the speakers gives no answer, not a wrong one"
 assert _sm.arrivals(np.zeros(10), _sent, 0, 0) == [] and _sm.first_arrival([]) is None
 assert _sm.new_delay(0, 165, 297) == 130, "PC speakers 132ms ahead at no delay -> hold them back 130"
-assert _sm.new_delay(130, 296, 300) == 135 and _sm.new_delay(130, 300, 296) == 125, "already close: a small trim"
+assert _sm.new_delay(130, 296, 300) == 130 and _sm.new_delay(130, 317, 302) == 130, "already together: left alone"
+assert _sm.new_delay(130, 296, 336) == 170 and _sm.new_delay(130, 330, 296) == 95, "a real gap is corrected"
 assert _sm.new_delay(200, 400, 250) == 50 and _sm.new_delay(0, 300, 200) == 0, "PC speakers late: less delay, never below 0"
 assert _sm.new_delay(0, 168, 1701) == 1535, "Low bandwidth"
 assert len(_sm._to_rate(np.zeros(48000), 48000)) == _R and len(_sm._to_rate(np.zeros(44100), 44100)) == _R
