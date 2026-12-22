@@ -22,13 +22,30 @@ ASTRAL = """
   #astralBar button { background:rgba(20,17,34,0.85); color:#d9d2ff; border:1px solid rgba(170,150,255,0.35);
                       border-radius:99px; padding:7px 13px; font-size:12px; cursor:pointer; }
   #astralBar button:hover { filter:brightness(1.25); }
+  #astralBar select { background:rgba(20,17,34,0.85); color:#d9d2ff; border:1px solid rgba(170,150,255,0.35);
+                      border-radius:99px; padding:6px 10px; font-size:12px; cursor:pointer; margin:0; }
+  #astralShow { display:none; }
+  body.astral-view #astralBar > *:not(#astralShow) { display:none !important; }
+  body.astral-view #astralShow { display:inline-block; font-size:14px; font-weight:600; padding:10px 18px; }
+  body.astral-auto #astralShow { opacity:0.45; }
+  body.astral-auto #astralShow:hover { opacity:1; }
+  body.astral-auto #astralHint { display:none; }
   #astralHint { position:fixed; left:0; right:0; bottom:60px; text-align:center; color:#cfc6ff; font-size:13px;
                 z-index:60; display:none; pointer-events:none; text-shadow:0 0 12px #000; }
   body.astral-view #astralHint { display:block; }
 </style>
 <canvas id="astral" aria-hidden="true"></canvas>
-<div id="astralHint">Click anywhere, or press Esc, to bring the controls back</div>
+<div id="astralHint">Press Show controls, click anywhere, or press Esc to bring the controls back</div>
 <div id="astralBar">
+  <button id="astralShow" onclick="astralShowControls()" title="Bring the controls back">Show controls</button>
+  <select id="astralHide" onchange="astralHideAfter(this.value)" title="Hide the controls by themselves when you haven't touched anything for this long. Move the mouse to bring them back.">
+    <option value="0">Hide controls: never</option>
+    <option value="15">Hide controls after 15 sec</option>
+    <option value="30">Hide controls after 30 sec</option>
+    <option value="60">Hide controls after 1 min</option>
+    <option value="120">Hide controls after 2 min</option>
+    <option value="300">Hide controls after 5 min</option>
+  </select>
   <button id="astralView" onclick="astralViewOnly(true)" title="Hide the controls and watch">Watch</button>
   <button id="astralToggle" onclick="astralToggle()" title="The moving scene behind the dashboard">Astral screen: on</button>
 </div>
@@ -276,7 +293,35 @@ ASTRAL = """
   }
 
   /* ---- on, off, watch ---- */
-  function label() { document.getElementById('astralToggle').textContent = 'Astral screen: ' + (on ? 'on' : 'off'); document.getElementById('astralView').style.display = on ? '' : 'none'; }
+  function label() {
+    document.getElementById('astralToggle').textContent = 'Astral screen: ' + (on ? 'on' : 'off');
+    document.getElementById('astralView').style.display = on ? '' : 'none';
+    document.getElementById('astralHide').style.display = on ? '' : 'none';
+  }
+  /* ---- hiding the controls by themselves ---- */
+  var hideAfter = 0, idleTimer = null, movedAt = 0;
+  function wake() {
+    if (document.body.classList.contains('astral-auto')) document.body.classList.remove('astral-auto', 'astral-view');
+    clearTimeout(idleTimer);
+    if (on && hideAfter > 0) idleTimer = setTimeout(function(){
+      /* not while something is open that needs an answer, or being typed in */
+      var busy = document.querySelector('.modal-overlay.show') || (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName));
+      if (busy || !on) { wake(); return; }
+      document.body.classList.add('astral-view', 'astral-auto');
+    }, hideAfter * 1000);
+  }
+  window.astralHideAfter = function(seconds) {
+    hideAfter = Math.max(0, parseInt(seconds, 10) || 0);
+    fetch('/api/extras', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ astral_hide_after_s: hideAfter }) });
+    wake();
+  };
+  ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'].forEach(function(name){
+    document.addEventListener(name, function(e){
+      /* a mouse that merely sits there reports tiny moves: ignore those */
+      if (name === 'mousemove') { var n = Date.now(); if (!e.movementX && !e.movementY) return; if (n - movedAt < 150) return; movedAt = n; }
+      wake();
+    }, { passive: true });
+  });
   function start() {
     if (on) return;
     on = true; document.body.classList.add('astral-on'); resize(); last = performance.now();
@@ -284,12 +329,14 @@ ASTRAL = """
   }
   function stop() {
     on = false; document.body.classList.remove('astral-on', 'astral-view');
+    document.body.classList.remove('astral-auto'); clearTimeout(idleTimer);
     clearInterval(timer); cancelAnimationFrame(raf); queue = []; label();
   }
   window.astralToggle = function() {
     if (on) stop(); else start();
     fetch('/api/extras', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ astral_screen: on }) });
   };
+  window.astralShowControls = function() { document.body.classList.remove('astral-view', 'astral-auto'); wake(); };
   window.astralViewOnly = function(yes) { document.body.classList.toggle('astral-view', !!yes && on); };
   document.addEventListener('keydown', function(e){ if (e.key === 'Escape') astralViewOnly(false); });
   document.addEventListener('click', function(e){
@@ -300,7 +347,11 @@ ASTRAL = """
   label();
   fetch('/api/extras').then(function(r){ return r.json(); }).then(function(s){
     var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    hideAfter = s.astral_hide_after_s || 0;
+    document.getElementById('astralHide').value = String(hideAfter);
+    if (document.getElementById('astralHide').value !== String(hideAfter)) document.getElementById('astralHide').value = '0';
     if (s.astral_screen && !calm) start();
+    wake();
   }).catch(function(){});
 })();
 </script>

@@ -124,6 +124,9 @@ DEFAULT_CONFIG = {
     "open_in_app_window": True,
     # the moving astral scene behind the dashboard, driven by the music
     "astral_screen": True,
+    # hide the dashboard's controls after this many seconds untouched, so
+    # only the scene shows (0 = never)
+    "astral_hide_after_s": 0,
     # First-run setup and the "what's new" panel
     "wizard_done": False,
     "last_seen_version": "",

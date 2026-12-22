@@ -2878,6 +2878,12 @@ assert 'id="astral"' in _vp and "Astral screen" in _vp
 assert DEFAULT_CONFIG["astral_screen"] is True
 assert _vc.post("/api/extras", json={"astral_screen": False}).get_json()["astral_screen"] is False
 assert _vc.post("/api/extras", json={"astral_screen": True}).get_json()["astral_screen"] is True
+assert DEFAULT_CONFIG["astral_hide_after_s"] == 0, "the controls never hide unless someone asks"
+assert _vc.post("/api/extras", json={"astral_hide_after_s": 30}).get_json()["astral_hide_after_s"] == 30
+assert _vc.post("/api/extras", json={"astral_hide_after_s": "junk"}).get_json()["astral_hide_after_s"] == 30
+assert _vc.post("/api/extras", json={"astral_hide_after_s": -5}).get_json()["astral_hide_after_s"] == 0
+assert "Hide controls: never" in _vp
+assert 'id="astralShow"' in _vp and "Show controls" in _vp, "there is always a button to bring the controls back"
 print("  astral screen: bands follow the music, silence is still, it can be switched off OK")
 
 print("\nALL LOGIC TESTS PASSED")

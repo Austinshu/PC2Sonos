@@ -157,6 +157,11 @@ def api_extras():
         for key in _SETTINGS:
             if key in data:
                 config[key] = bool(data[key])
+        if "astral_hide_after_s" in data:
+            try:
+                config["astral_hide_after_s"] = max(0, min(3600, int(data["astral_hide_after_s"])))
+            except (TypeError, ValueError):
+                pass
         if isinstance(data.get("hotkeys"), dict):
             cleaned = {}
             for action in ("mute", "take_over", "volume_up", "volume_down"):
@@ -183,6 +188,7 @@ def api_extras():
         "in_call": call_detect.watcher.in_call if call_detect.watcher else "",
         "cutting_out": health.cutting_out(),
         "astral_screen": bool(config.get("astral_screen", True)),
+        "astral_hide_after_s": int(config.get("astral_hide_after_s") or 0),
         "delay_auto": bool(config.get("local_delay_auto")),
         "delay_ms": effective_delay_ms(),
         "delay_auto_ms": AUTO_DELAY_MS.get(config.get("sonos_stream_quality"), AUTO_DELAY_MS["full"]),
