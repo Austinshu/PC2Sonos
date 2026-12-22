@@ -26,8 +26,14 @@ welcome to take that on.
   once if you like).
 - Streams the whole system, just the apps you pick, or for a while an
   audio file or a device plugged into the PC.
-- Has a dashboard in your browser (`http://127.0.0.1:5757`) showing what's
-  playing where and a live level meter.
+- Has a dashboard in its own window (or any browser, at
+  `http://127.0.0.1:5757`) showing what's playing where and a live level
+  meter.
+- Recovers by itself: when Wi-Fi drops out and a speaker starts to
+  stutter, PC2Sonos notices and restarts that speaker's stream.
+- Checks its own setup and fixes most problems with one click.
+- Has presets (speakers and volumes you switch between), keyboard
+  shortcuts, and can mute Sonos while you're on a call.
 - Includes a sleep timer, a scale-everything volume control, a PC speaker
   EQ and boost, and a low-bandwidth mode for a Sonos on weak Wi-Fi.
 - Never uses your microphone on Windows (see below).
@@ -93,10 +99,33 @@ be captured this way. If a ticked app is silent, use "Whole system".
 **Sleep timer.** Pick 15 to 90 minutes and press Start. Every streaming
 Sonos speaker turns off when it runs out. Your PC speakers aren't affected.
 
-**Low bandwidth.** PC2Sonos sends Sonos compressed stereo (MP3, 256 kbps) by
-default, about a sixth of the data of uncompressed audio, so speakers on busy
-Wi-Fi are far less likely to cut out. If your speakers are wired or you want
-the shortest possible delay, choose **Uncompressed** in the Sonos streaming
+**Check my setup.** The card at the top of the dashboard checks the sound
+path on your PC, each speaker's connection, and whether something else
+took a speaker over. Anything it can fix gets a button.
+
+**Presets.** Set your speakers and volumes how you like them, type a name
+and press **Save current**. **Use** switches back to that line-up later;
+so does the tray menu, or a keyboard shortcut you give the preset.
+
+**Shortcuts and calls (Windows).** In **Shortcuts & automation** you can
+turn on keyboard shortcuts that work from any program (mute, take the
+speakers back, volume up and down), let your keyboard's volume keys control
+Sonos, and have Sonos mute itself while a call app is using your microphone.
+PC2Sonos sees only *that* an app has the microphone open, which Windows
+records; it never opens the microphone itself for this.
+
+**When Wi-Fi drops out.** Uncompressed sound leaves a speaker with only
+about a tenth of a second in hand, so a Wi-Fi dropout is audible, and a
+speaker that ran dry can keep stuttering afterwards. PC2Sonos watches each
+speaker's connection, and when it drops out it restarts that speaker's
+stream as soon as data flows again (a second or two of silence, then clean
+sound). If a speaker keeps cutting out, a banner offers Low bandwidth.
+
+**Low bandwidth.** PC2Sonos sends Sonos uncompressed sound by default: it
+has the shortest delay and is the one that lines up with your PC speakers.
+**Low bandwidth** (MP3, 256 kbps) is about a sixth of the data, so a
+speaker on weak or busy Wi-Fi is far less likely to cut out, but Sonos then
+plays about two seconds behind the PC. Choose it in the Sonos streaming
 quality card. Your PC speakers always get the full, uncompressed sound.
 
 **Faster start after a reboot.** Click the **&#9733;** next to the speaker
@@ -233,7 +262,16 @@ the GPL-licensed "Stream What You Hear".
   output on Linux
 - `updater.py` / `version.py`: the once-per-launch update check
 - `diagnostics.py`: crash logging and the dashboard's Export Diagnostics
-- `tray_icon.py`: the system tray icon
+- `tray_icon.py`: the system tray icon and its menu
+- `extras.py` / `extras_ui.py`: the API and dashboard pieces for presets,
+  shortcuts, mute, the setup check, first-run guide and what's-new panel
+- `health.py`: the "Check my setup" checks and their one-click fixes
+- `hotkeys.py` / `call_detect.py`: global keyboard shortcuts, and noticing
+  a call app using the microphone
+- `net_priority.py`: marks the stream as audio for the network and notices
+  a speaker's connection dropping out
+- `app_window.py` / `sounds.py` / `whats_new.py`: the dashboard's own
+  window, the welcome chime, and what the welcome panel says
 - `setup_installer.py` / `uninstall.py` / `build_installer.ps1` /
   `install.ps1`: the Windows installer, uninstaller and dev setup
 - `install.sh` / `uninstall.sh`, `install_linux.sh` / `uninstall_linux.sh`:
