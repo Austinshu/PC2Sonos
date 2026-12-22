@@ -38,7 +38,7 @@ ASTRAL = """
 <div id="astralHint">Press Show controls, click anywhere, or press Esc to bring the controls back</div>
 <div id="astralBar">
   <button id="astralShow" onclick="astralShowControls()" title="Bring the controls back">Show controls</button>
-  <select id="astralHide" onchange="astralHideAfter(this.value)" title="Hide the controls by themselves when you haven't touched anything for this long. Move the mouse to bring them back.">
+  <select id="astralHide" onchange="astralHideAfter(this.value); this.blur()" title="Hide the controls by themselves when you haven't touched anything for this long. Move the mouse to bring them back.">
     <option value="0">Hide controls: never</option>
     <option value="15">Hide controls after 15 sec</option>
     <option value="30">Hide controls after 30 sec</option>
