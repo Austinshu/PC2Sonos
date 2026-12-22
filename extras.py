@@ -142,7 +142,8 @@ def api_mute():
     return jsonify({"ok": True, "muted": speaker_mgr.muted})
 
 
-_SETTINGS = ("hotkeys_enabled", "media_volume_keys", "pause_on_calls", "open_in_app_window")
+_SETTINGS = ("hotkeys_enabled", "media_volume_keys", "pause_on_calls", "open_in_app_window",
+             "astral_screen")
 
 
 def _show_whats_new():
@@ -181,6 +182,7 @@ def api_extras():
         "pause_on_calls": bool(config.get("pause_on_calls")),
         "in_call": call_detect.watcher.in_call if call_detect.watcher else "",
         "cutting_out": health.cutting_out(),
+        "astral_screen": bool(config.get("astral_screen", True)),
         "delay_auto": bool(config.get("local_delay_auto")),
         "delay_ms": effective_delay_ms(),
         "delay_auto_ms": AUTO_DELAY_MS.get(config.get("sonos_stream_quality"), AUTO_DELAY_MS["full"]),
@@ -191,6 +193,22 @@ def api_extras():
         "whats_new_version": WHATS_NEW_VERSION,
         "whats_new_items": [{"title": t, "text": x} for t, x in WHATS_NEW],
     })
+
+
+# Sound reaches the room a little after it passes through here: about this
+# long for the PC speakers' own output path, plus the delay they are held
+# back by (which is what lines them up with Sonos). The astral screen shows
+# each moment of music that much later, so it moves with what is heard.
+_HEARD_AFTER_MS = 165
+
+
+@bp.route("/api/visuals")
+def api_visuals():
+    import visuals
+    from audio_engine import broadcaster
+    frame = visuals.now(broadcaster, config)
+    frame["lag_ms"] = _HEARD_AFTER_MS + effective_delay_ms()
+    return jsonify(frame)
 
 
 @bp.route("/api/sync/measure", methods=["POST"])

@@ -542,7 +542,9 @@ setInterval(xLoadPresets, 8000);
 </script>
 """
 
-_PIECES = {"takeback": TAKEBACK, "top": TOP, "row": ROW, "col": COL, "quality": "", "end": END}
+from astral_ui import ASTRAL
+
+_PIECES = {"takeback": TAKEBACK, "top": TOP, "row": ROW, "col": COL, "quality": "", "end": END + ASTRAL}
 
 
 def inject(html):

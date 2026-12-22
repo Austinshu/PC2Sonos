@@ -2843,7 +2843,9 @@ print("  microphone sync measurement: finds each speaker, ignores echoes, refuse
 
 # --- the 1.6 dashboard script must parse: one stray quote stops ALL of it ---
 import re as _re16, shutil as _sh16, subprocess as _sp16, tempfile as _tf17, os as _os17
-_js = "\n".join(_re16.findall(r"<script>(.*?)</script>", extras_ui.END, _re16.S))
+import astral_ui
+assert "{{" not in astral_ui.ASTRAL and "{%" not in astral_ui.ASTRAL and "{#" not in astral_ui.ASTRAL
+_js = "\n".join(_re16.findall(r"<script>(.*?)</script>", extras_ui.END + astral_ui.ASTRAL, _re16.S))
 assert _js.count("`") % 2 == 0
 if _sh16.which("node"):
     _jsf = _os17.path.join(_tf17.mkdtemp(), "x16.js")
@@ -2853,5 +2855,29 @@ if _sh16.which("node"):
     print("  1.6 dashboard script parses OK")
 else:
     print("  (node not installed: dashboard script syntax not checked)")
+
+# --- the astral screen follows the music ---
+import visuals as _vz
+_tt = np.arange(4096) / 48000.0
+def _vtone(hz, amp=8000, ch=2):
+    return np.repeat((amp * np.sin(2 * np.pi * hz * _tt)).astype(np.int16)[:, None], ch, axis=1).tobytes()
+_lo, _mi, _hi = (_vz.spectrum(_vtone(h), 48000, 2) for h in (60, 1000, 8000))
+assert int(np.argmax(_lo["bands"])) < 4 < int(np.argmax(_mi["bands"])) < 11 <= int(np.argmax(_hi["bands"])), \
+    "bass, middle and top land in the low, middle and high bands"
+assert len(_lo["bands"]) == _vz.BANDS and all(0 <= b <= 1 for b in _lo["bands"]) and 0.5 < _lo["level"] <= 1
+assert _vz.spectrum(_vtone(1000, amp=800), 48000, 2)["level"] < _mi["level"], "quieter music moves it less"
+_sil = _vz.spectrum(b"\x00" * 8192, 48000, 2)
+assert _sil["level"] == 0 and not any(_sil["bands"]), "silence is stillness"
+assert _vz.spectrum(b"", 48000, 2) == _sil and _vz.spectrum(b"\x01\x00" * 10, 48000, 2) == _sil
+assert _vz.spectrum(_vtone(1000, ch=1), 44100, 1)["level"] > 0.5, "mono and other rates work"
+_vc = webapp.app.test_client()
+_vf = _vc.get("/api/visuals").get_json()
+assert len(_vf["bands"]) == _vz.BANDS and _vf["lag_ms"] >= 165, "frames say how much later the room hears them"
+_vp = _vc.get("/").get_data(as_text=True)
+assert 'id="astral"' in _vp and "Astral screen" in _vp
+assert DEFAULT_CONFIG["astral_screen"] is True
+assert _vc.post("/api/extras", json={"astral_screen": False}).get_json()["astral_screen"] is False
+assert _vc.post("/api/extras", json={"astral_screen": True}).get_json()["astral_screen"] is True
+print("  astral screen: bands follow the music, silence is still, it can be switched off OK")
 
 print("\nALL LOGIC TESTS PASSED")
