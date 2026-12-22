@@ -349,6 +349,9 @@ def get_lan_ip():
     return "127.0.0.1"
 
 
+# True while sync_measure needs the PC speakers silent for a few seconds
+hush_local = False
+
 _scheduling_status = {"throttling_opt_out": None, "timer_1ms": None, "mmcss_threads": 0}
 _scheduling_lock = threading.Lock()
 
@@ -1686,6 +1689,8 @@ def _render_session(stop_event, device_substr):
             # device write.
             volume = config.get("local_volume", 1.0) * \
                 config.get("local_device_volumes", {}).get(info["name"], 1.0)
+            if hush_local:
+                volume = 0.0     # sync_measure is listening to Sonos alone
             boost = max(1.0, config.get("local_render_gain", 1.0))
             bass_db = config.get("local_eq_bass_db", 0.0)
             mid_db = config.get("local_eq_mid_db", 0.0)

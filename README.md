@@ -36,7 +36,8 @@ welcome to take that on.
   shortcuts, and can mute Sonos while you're on a call.
 - Includes a sleep timer, a scale-everything volume control, a PC speaker
   EQ and boost, and a low-bandwidth mode for a Sonos on weak Wi-Fi.
-- Never uses your microphone on Windows (see below).
+- Never uses your microphone on Windows unless you ask it to measure the
+  sync (see below).
 - Needs no account and sends no telemetry. The only thing it sends anywhere
   is one check per launch for a newer version.
 
@@ -98,6 +99,16 @@ be captured this way. If a ticked app is silent, use "Whole system".
 
 **Sleep timer.** Pick 15 to 90 minutes and press Start. Every streaming
 Sonos speaker turns off when it runs out. Your PC speakers aren't affected.
+
+**Sync with PC speakers.** Sonos plays a moment after your PC, so
+PC2Sonos holds your PC speakers back to match: about 130 ms for
+uncompressed sound and about 1.5 seconds for Low bandwidth. If you hear an
+echo, press the button for whichever you hear first, or press **Measure
+with microphone**: with music playing, it listens to your PC speakers and
+then to Sonos and sets the delay itself. It times what reaches the
+microphone, so it's most accurate with the microphone near where you sit;
+sound travels about 3 ms per metre, so a microphone across the room can be
+off by a few hundredths of a second.
 
 **Check my setup.** The card at the top of the dashboard checks the sound
 path on your PC, each speaker's connection, and whether something else
@@ -170,6 +181,11 @@ are playing into it. PC2Sonos notices this after a few seconds and captures
 every program's audio directly instead (Windows' "process loopback", also not
 microphone access). That includes programs set to play to a device other than
 the cable.
+
+The exceptions are things you switch on yourself: Party Mode, and
+**Measure with microphone** in the Sync card. That one listens for about
+twenty seconds to the music already playing, to time your PC speakers
+against Sonos. Nothing is recorded to disk or sent anywhere.
 
 **On Linux, no.** PC2Sonos records the *monitor* of its own virtual output,
 which only carries what your computer is playing. Some desktops show a
@@ -268,6 +284,7 @@ the GPL-licensed "Stream What You Hear".
 - `health.py`: the "Check my setup" checks and their one-click fixes
 - `hotkeys.py` / `call_detect.py`: global keyboard shortcuts, and noticing
   a call app using the microphone
+- `sync_measure.py`: times the PC speakers against Sonos with a microphone
 - `net_priority.py`: marks the stream as audio for the network and notices
   a speaker's connection dropping out
 - `app_window.py` / `sounds.py` / `whats_new.py`: the dashboard's own

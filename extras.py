@@ -193,6 +193,18 @@ def api_extras():
     })
 
 
+@bp.route("/api/sync/measure", methods=["POST"])
+def api_sync_measure():
+    import sync_measure
+    return jsonify({"ok": True, "started": sync_measure.start()})
+
+
+@bp.route("/api/sync/status")
+def api_sync_status():
+    import sync_measure
+    return jsonify(sync_measure.get_status())
+
+
 @bp.route("/api/welcome_sound", methods=["POST"])
 def api_welcome_sound():
     return jsonify({"ok": True, "seconds": sounds.play_chime(short=bool(_json().get("short")))})

@@ -144,6 +144,13 @@ COL = """
       <input type="number" id="syncMs" min="0" max="5000" step="10" style="width:78px;" onchange="xSetDelay(this.value)"> ms
     </span>
   </div>
+  <div style="margin-top:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+    <button onclick="xMeasureSync()" id="syncMeasureBtn">Measure with microphone</button>
+    <span style="font-size:11px; color:#888; flex:1; min-width:180px; line-height:1.4;">Play music first. Takes about 20
+    seconds: it listens to your PC speakers, then to Sonos, and sets the delay. Nothing is recorded or kept. Best
+    with the microphone near where you sit.</span>
+  </div>
+  <div class="x-note" id="syncMeasureNote"></div>
   <div class="x-row" style="margin-top:6px;">
     <span class="x-grow">Automatic<small id="syncAutoNote">Uses the usual delay for the streaming quality you've chosen.</small></span>
     <label class="switch"><input type="checkbox" id="syncAuto" onchange="xSetDelayAuto(this.checked)"><span class="switch-track"></span></label>
@@ -340,6 +347,21 @@ function xNudgeDelay(step){ if (xState) xSetDelay(xState.delay_ms + step); }
 async function xSetDelayAuto(on){
   await xPost('/api/delay', on ? {auto: true} : {delay_ms: xState ? xState.delay_ms : 0});
   xLoadState(false);
+}
+
+async function xMeasureSync(){
+  const btn = xEl('syncMeasureBtn'), note = xEl('syncMeasureNote');
+  btn.disabled = true;
+  note.textContent = 'Starting...';
+  await xPost('/api/sync/measure');
+  const poll = setInterval(async () => {
+    const s = await (await fetch('/api/sync/status')).json();
+    if (s.state === 'running') { note.textContent = s.step; return; }
+    clearInterval(poll);
+    btn.disabled = false;
+    note.textContent = s.message;
+    xLoadState(false);
+  }, 600);
 }
 
 async function xSet(key, value){

@@ -2808,4 +2808,36 @@ webapp.config["local_delay_ms"], webapp.config["local_delay_auto"], webapp.confi
 save_config(webapp.config)
 print("  automatic delay per quality, a set number wins, existing settings are kept OK")
 
+# --- measuring the sync with a microphone ---
+import sync_measure as _sm
+_rng = np.random.default_rng(7); _R = _sm.RATE
+_sent = _rng.normal(0, 3000, _R * 8)
+def _room(delay_ms, echo_ms=None, level=0.5, noise=800):
+    mic = _rng.normal(0, noise, _R * 8)
+    d = int(delay_ms * _R / 1000); mic[d:] += level * _sent[:len(_sent) - d]
+    if echo_ms:
+        e = int(echo_ms * _R / 1000); mic[e:] += level * 0.8 * _sent[:len(_sent) - e]
+    return mic
+assert abs(_sm.first_arrival(_sm.arrivals(_room(165), _sent, 0, 0)) - 165) <= 1
+assert abs(_sm.first_arrival(_sm.arrivals(_room(1700, 1735), _sent, 0, 0)) - 1700) <= 1, \
+    "the direct sound, not the echo off the wall after it"
+assert abs(_sm.first_arrival(_sm.arrivals(_room(300), _sent, 0.05, 0)) - 350) <= 1, \
+    "a recording that started 50ms later heard it 50ms later"
+assert abs(_sm.first_arrival(_sm.arrivals(_room(297, level=0.05), _sent, 0, 0)) - 297) <= 1, "a faint, far-off speaker still counts"
+assert _sm.first_arrival(_sm.arrivals(_rng.normal(0, 800, _R * 8), _sent, 0, 0)) is None, \
+    "a microphone that can't hear the speakers gives no answer, not a wrong one"
+assert _sm.arrivals(np.zeros(10), _sent, 0, 0) == [] and _sm.first_arrival([]) is None
+assert _sm.new_delay(0, 165, 297) == 130, "PC speakers 132ms ahead at no delay -> hold them back 130"
+assert _sm.new_delay(130, 296, 300) == 135 and _sm.new_delay(130, 300, 296) == 125, "already close: a small trim"
+assert _sm.new_delay(200, 400, 250) == 50 and _sm.new_delay(0, 300, 200) == 0, "PC speakers late: less delay, never below 0"
+assert _sm.new_delay(0, 168, 1701) == 1535, "Low bandwidth"
+assert len(_sm._to_rate(np.zeros(48000), 48000)) == _R and len(_sm._to_rate(np.zeros(44100), 44100)) == _R
+assert _sm.get_status()["state"] == "idle", "it never runs unless someone presses the button"
+_mc = webapp.app.test_client()
+assert _mc.get("/api/sync/status").get_json()["state"] == "idle"
+assert "Measure with microphone" in _mc.get("/").get_data(as_text=True)
+import audio_engine as _ae16
+assert _ae16.hush_local is False
+print("  microphone sync measurement: finds each speaker, ignores echoes, refuses to guess OK")
+
 print("\nALL LOGIC TESTS PASSED")

@@ -19,6 +19,8 @@ WHATS_NEW = [
     ("Recovers from Wi-Fi drops", "When your Wi-Fi drops out and a speaker starts to stutter, PC2Sonos "
                                   "notices and restarts that speaker's stream, so it plays cleanly again "
                                   "within a couple of seconds."),
+    ("Sync you can see and fix", "A new Sync card holds your PC speakers back to match Sonos automatically. "
+                                 "Hear an echo? Nudge it, or let PC2Sonos measure it with your microphone."),
     ("Closer to your PC", "Sonos now gets uncompressed sound by default, the shortest delay. "
                           "If a speaker cuts out, PC2Sonos tells you and offers Low bandwidth in one press."),
     ("One-click updates", "From now on, \"Update now\" downloads and installs the new version for you."),
