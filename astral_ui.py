@@ -220,9 +220,35 @@ ASTRAL = """
     }
     ctx.beginPath(); ctx.arc(cx, by - s * 0.71, s * 0.105, 0, 6.283); ctx.fill();                            /* head */
     ctx.shadowBlur = 0;
+    /* headphones: a band over the head and two cups that thump with the bass */
+    var hx = cx, hd = by - s * 0.71, thump = 1 + bass * 0.10 + beat * 0.16;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = hsla(255 + hue, 45, 10, 0.96); ctx.lineWidth = s * 0.034;
+    ctx.beginPath(); ctx.arc(hx, hd, s * 0.128, 3.1416 * 1.06, 3.1416 * 1.94); ctx.stroke();
+    ctx.strokeStyle = hsla(185 + hue, 95, 72, 0.55 + bass * 0.45); ctx.lineWidth = s * 0.007;
+    ctx.beginPath(); ctx.arc(hx, hd, s * 0.146, 3.1416 * 1.08, 3.1416 * 1.92); ctx.stroke();
+    for (k = -1; k <= 1; k += 2) {
+      var ex = hx + k * s * 0.124, ey = hd + s * 0.012;
+      ctx.fillStyle = hsla(255 + hue, 45, 9, 0.97);
+      ctx.strokeStyle = hsla(185 + hue, 95, 72, 0.7 + bass * 0.3); ctx.lineWidth = s * 0.008;
+      ctx.shadowColor = hsla(185 + hue, 100, 70, 1); ctx.shadowBlur = 4 + bass * 22 + beat * 14;
+      ctx.beginPath(); ctx.ellipse(ex, ey, s * 0.036 * thump, s * 0.058 * thump, 0, 0, 6.283); ctx.fill(); ctx.stroke();
+      ctx.shadowBlur = 0;
+      /* the speaker inside each cup */
+      ctx.fillStyle = hsla(185 + hue, 95, 70, 0.35 + bass * 0.65);
+      ctx.beginPath(); ctx.ellipse(ex, ey, s * 0.014 * thump, s * 0.026 * thump, 0, 0, 6.283); ctx.fill();
+      /* and the sound coming off it */
+      for (var w = 1; w <= 2; w++) {
+        ctx.strokeStyle = hsla(185 + hue, 95, 75, Math.max(0, (bass * 0.9 + beat * 0.5) - w * 0.18));
+        ctx.lineWidth = s * 0.006;
+        ctx.beginPath(); ctx.arc(ex + k * s * 0.01, ey, s * (0.05 + w * 0.035) * thump, k > 0 ? -0.7 : 3.1416 - 0.7, k > 0 ? 0.7 : 3.1416 + 0.7); ctx.stroke();
+      }
+    }
+    ctx.globalCompositeOperation = 'lighter';
     /* halo and third eye: the top end of the music */
     ctx.strokeStyle = hsla(48, 100, 80, 0.45 + tre * 0.55); ctx.lineWidth = 1.5 + tre * 3;
-    ctx.beginPath(); ctx.arc(cx, by - s * 0.71, s * (0.17 + beat * 0.03), 0, 6.283); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, by - s * 0.71, s * (0.215 + beat * 0.03), 0, 6.283); ctx.stroke();
     ctx.fillStyle = hsla(190, 100, 92, 0.7 + beat * 0.3);
     ctx.beginPath(); ctx.arc(cx, by - s * 0.735, s * 0.012 * (1 + beat * 2.2 + tre), 0, 6.283); ctx.fill();
     /* seven lights up the spine, low notes at the base */
