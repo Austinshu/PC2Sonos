@@ -144,13 +144,14 @@ COL = """
       PC speaker delay <input type="number" id="syncMs" min="0" max="5000" step="10" style="width:78px;" onchange="xSetDelay(this.value)"> ms
     </span>
   </div>
-  <div style="margin-top:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+  <div style="margin-top:12px; padding-top:12px; border-top:1px solid #262626;">
+    <div style="font-size:13px; color:#ddd; margin-bottom:8px;">Or let PC2Sonos set it for you</div>
     <button onclick="xMeasureSync()" id="syncMeasureBtn">Measure with microphone</button>
-    <span style="font-size:11px; color:#888; flex:1; min-width:180px; line-height:1.4;">Or let PC2Sonos set it. Play some
-    music, then press this: for about 20 seconds it listens through your microphone, first to your PC speakers, then
-    to Sonos (each goes quiet for a moment). Nothing is saved. Keep the microphone near where you sit.</span>
+    <div style="font-size:12px; color:#888; line-height:1.5; margin-top:8px;">Play some music first. For about 20 seconds
+    it listens through your microphone, to your PC speakers and then to Sonos (each goes quiet for a moment), and
+    sets the delay. Nothing is saved. Keep the microphone near where you sit.</div>
+    <div class="x-note" id="syncMeasureNote" style="color:#ffd58a;"></div>
   </div>
-  <div class="x-note" id="syncMeasureNote"></div>
   <div class="x-row" style="margin-top:6px;">
     <span class="x-grow">Automatic<small id="syncAutoNote">Uses the usual delay for your streaming quality.</small></span>
     <label class="switch"><input type="checkbox" id="syncAuto" onchange="xSetDelayAuto(this.checked)"><span class="switch-track"></span></label>
