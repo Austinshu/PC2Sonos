@@ -2723,6 +2723,7 @@ class _StreamEncoder:
 
 
 _debug_stall_until = [0.0]
+_debug_stall_mode = {"late": False, "norecover": False}
 
 if os.environ.get("PC2SONOS_STREAM_DEBUG") or config.get("stream_debug"):
     @app.route("/api/debug/stall")
@@ -2730,8 +2731,13 @@ if os.environ.get("PC2SONOS_STREAM_DEBUG") or config.get("stream_debug"):
         """Testing only (never registered in normal use): hold back every
         stream for ?ms= milliseconds, as a Wi-Fi drop would."""
         ms = min(5000, max(0, request.args.get("ms", 500, type=int)))
+        # late=1: as a network does it -- nothing arrives for that long,
+        # then everything held up arrives at once. norecover=1: don't let
+        # recovery act on it (to see what the speaker does left alone).
+        _debug_stall_mode["late"] = request.args.get("late") == "1"
+        _debug_stall_mode["norecover"] = request.args.get("norecover") == "1"
         _debug_stall_until[0] = time.monotonic() + ms / 1000.0
-        return jsonify({"ok": True, "ms": ms})
+        return jsonify({"ok": True, "ms": ms, **_debug_stall_mode})
 
 
 @app.route("/stream/<uid>.wav", defaults={"fmt": "wav"})
@@ -2858,6 +2864,7 @@ def stream_wav(uid, fmt="wav"):
             out_rate * (1 if mono else channels) * sample_width if fmt == "wav" else 0)
         stall_looked = 0.0
         last_sent = 0.0
+        held = []
         try:
             while True:
                 asked = time.monotonic()
@@ -2930,10 +2937,19 @@ def stream_wav(uid, fmt="wav"):
                         continue
                 sent_bytes += len(chunk)
                 if debug_stats:
-                    while time.monotonic() < _debug_stall_until[0]:
-                        time.sleep(0.01)      # /api/debug/stall: pretend the link dropped
+                    if _debug_stall_mode["late"]:
+                        if time.monotonic() < _debug_stall_until[0]:
+                            held.append(chunk)
+                            continue
+                        if held:
+                            chunk = b"".join(held) + chunk
+                            del held[:]
+                    else:
+                        while time.monotonic() < _debug_stall_until[0]:
+                            time.sleep(0.01)      # /api/debug/stall: pretend this PC froze
                 handed_over = time.monotonic()
-                if from_speaker and last_sent and handed_over - last_sent >= 0.4:
+                if (from_speaker and last_sent and handed_over - last_sent >= 0.4
+                        and not _debug_stall_mode["norecover"]):
                     # nothing went to the speaker for this long (this PC
                     # froze, or the link did): it has run dry either way
                     speaker_mgr.note_stall(uid, f"no audio reached it for {(handed_over - last_sent) * 1000:.0f}ms")
