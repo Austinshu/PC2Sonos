@@ -2159,9 +2159,15 @@ def api_stream_quality():
 @app.route("/api/delay", methods=["POST"])
 def api_set_delay():
     data = request.get_json(force=True)
-    config["local_delay_ms"] = max(0, int(data.get("delay_ms", config["local_delay_ms"])))
+    if data.get("auto"):
+        config["local_delay_auto"] = True
+    else:
+        # a number someone chose replaces the automatic delay
+        config["local_delay_ms"] = max(0, int(data.get("delay_ms", config["local_delay_ms"])))
+        config["local_delay_auto"] = False
     save_config(config)
-    return jsonify({"ok": True})
+    from config import effective_delay_ms
+    return jsonify({"ok": True, "auto": bool(config["local_delay_auto"]), "delay_ms": effective_delay_ms()})
 
 
 @app.route("/api/local_gain", methods=["POST"])
@@ -2851,6 +2857,7 @@ def stream_wav(uid, fmt="wav"):
         stall_watch = net_priority.StallWatch(
             out_rate * (1 if mono else channels) * sample_width if fmt == "wav" else 0)
         stall_looked = 0.0
+        last_sent = 0.0
         try:
             while True:
                 asked = time.monotonic()
@@ -2926,6 +2933,11 @@ def stream_wav(uid, fmt="wav"):
                     while time.monotonic() < _debug_stall_until[0]:
                         time.sleep(0.01)      # /api/debug/stall: pretend the link dropped
                 handed_over = time.monotonic()
+                if from_speaker and last_sent and handed_over - last_sent >= 0.4:
+                    # nothing went to the speaker for this long (this PC
+                    # froze, or the link did): it has run dry either way
+                    speaker_mgr.note_stall(uid, f"no audio reached it for {(handed_over - last_sent) * 1000:.0f}ms")
+                last_sent = handed_over
                 yield chunk
                 # back here once the server has written that chunk to the
                 # speaker's socket: a long time means the speaker wasn't reading

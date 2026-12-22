@@ -147,6 +147,10 @@ DEFAULT_CONFIG = {
     # controls. Starts at 0 on a fresh install -- use the Auto button (or
     # drag the slider up by ear) to find the right value for your setup.
     "local_delay_ms": 0,
+    # True: the PC speakers are held back by AUTO_DELAY_MS for the current
+    # streaming quality (see effective_delay_ms) and local_delay_ms is
+    # ignored. False: local_delay_ms is used as it stands -- someone set it.
+    "local_delay_auto": True,
     # Volume for the LOCAL (PC speaker) path only, 0.0-1.0 -- the plain
     # volume slider on the dashboard's main page. 1.0 (the default) plays
     # the audio at its original level; lower turns it down. Sonos speakers
@@ -315,6 +319,10 @@ def load_config():
             # setup when they update to the version that introduced it
             if "wizard_done" not in cfg and cfg.get("has_launched_before"):
                 merged["wizard_done"] = True
+            # a delay someone set (or calibrated) before this existed is
+            # theirs to keep; only an untouched 0 becomes automatic
+            if "local_delay_auto" not in cfg and cfg.get("has_launched_before"):
+                merged["local_delay_auto"] = not cfg.get("local_delay_ms")
             # anything else here used to crash the audio engine at every
             # launch; fall back to auto-pick instead
             if not is_device_list(merged["render_devices"]):
@@ -323,6 +331,26 @@ def load_config():
         except Exception:
             pass
     return dict(DEFAULT_CONFIG)
+
+
+# How long after the PC a Sonos speaker plays each sound, per streaming
+# quality: what the PC speakers are held back by so the two land together.
+# Measured with a microphone in the room (PC speakers vs a Sonos Ray on
+# Wi-Fi). At 0 the PC speakers lead by this much, and for uncompressed that
+# is right on the edge of an audible echo: "in sync" on one start, an echo
+# on the next.
+AUTO_DELAY_MS = {"full": 130, "reduced": 130, "compressed": 2200}
+
+
+def effective_delay_ms(cfg=None):
+    """The delay the PC-speaker path should apply right now."""
+    cfg = config if cfg is None else cfg
+    if cfg.get("local_delay_auto"):
+        return AUTO_DELAY_MS.get(cfg.get("sonos_stream_quality"), AUTO_DELAY_MS["full"])
+    try:
+        return max(0, int(cfg.get("local_delay_ms") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def save_config(cfg):

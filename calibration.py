@@ -79,6 +79,7 @@ def run_calibration_silent():
 
         new_delay = max(0, min(4000, max(results.values())))
         config["local_delay_ms"] = new_delay
+        config["local_delay_auto"] = False
         save_config(config)
         detail = ", ".join(
             f"{speaker_mgr.speakers[uid].player_name if uid in speaker_mgr.speakers else uid}={ms}ms"

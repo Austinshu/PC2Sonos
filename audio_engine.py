@@ -1676,7 +1676,7 @@ def _render_session(stop_event, device_substr):
 
     try:
         while not stop_event.is_set():
-            target_bytes = int(bytes_per_ms * config["local_delay_ms"])
+            target_bytes = int(bytes_per_ms * effective_delay_ms())
             # Windows' volume keys and taskbar slider control the DEFAULT
             # playback device, which is the virtual cable -- not the speakers
             # this path plays to (those have their own Windows volume,
