@@ -1,5 +1,4 @@
 import os
-import webbrowser
 
 import pystray
 from PIL import Image, ImageDraw
@@ -28,20 +27,62 @@ def notify(message, title="PC2Sonos"):
         pass
 
 
-def run_tray(config, on_quit=None):
-    """Blocks until the tray icon is closed. on_quit, if given, runs before
-    the process exits (used on Linux to restore the default output device)."""
-    port = config.get("http_port", 5757)
+def _menu(config, quit_app):
+    """The right-click menu. Built from callables, so pystray asks again
+    each time it opens: the speakers and presets shown are always current."""
+    import app_window
+    import extras
+    from audio_engine import get_lan_ip
+    from sonos_ctl import speaker_mgr
 
-    def open_dashboard(icon, item):
-        webbrowser.open(f"http://127.0.0.1:{port}")
+    def base_url():
+        return f"http://{get_lan_ip()}:{config['http_port']}"
 
-    def export_diagnostics(icon, item):
+    def in_background(fn, *args):
+        import threading
+        threading.Thread(target=fn, args=args, daemon=True).start()
+
+    def speaker_items():
+        items = []
+        for s in speaker_mgr.list():
+            def toggle(icon, item, s=s):
+                in_background(speaker_mgr.set_enabled, s["uid"], not s["enabled"], base_url())
+            items.append(pystray.MenuItem(s["name"], toggle, checked=lambda item, s=s: s["enabled"]))
+        return items or [pystray.MenuItem("Searching for speakers...", None, enabled=False)]
+
+    def preset_items():
+        items = []
+        for p in config.get("presets") or []:
+            def use(icon, item, name=p["name"]):
+                in_background(extras.apply_preset, name)
+            items.append(pystray.MenuItem(p["name"], use))
+        return items or [pystray.MenuItem("None saved yet (make one in the dashboard)", None, enabled=False)]
+
+    def volume(step):
+        return lambda icon, item: in_background(speaker_mgr.nudge_volume, step)
+
+    return pystray.Menu(
+        pystray.MenuItem("Open PC2Sonos", lambda icon, item: app_window.open_dashboard(), default=True),
+        pystray.MenuItem("Play PC audio on Sonos", lambda icon, item: in_background(extras.take_over)),
+        pystray.MenuItem("Mute Sonos", lambda icon, item: in_background(extras.toggle_mute),
+                         checked=lambda item: speaker_mgr.muted),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Speakers", pystray.Menu(speaker_items)),
+        pystray.MenuItem("Presets", pystray.Menu(preset_items)),
+        pystray.MenuItem("Volume up", volume(5)),
+        pystray.MenuItem("Volume down", volume(-5)),
+        pystray.Menu.SEPARATOR,
         # the dashboard's report form (describe the problem, optional reply
         # email, explicit Send) is the one consent gate and the one place
         # that sends -- see diagnostics.py. ?diag=1 opens it straight away.
-        webbrowser.open(f"http://127.0.0.1:{port}/?diag=1")
+        pystray.MenuItem("Export Diagnostics...", lambda icon, item: app_window.open_dashboard("?diag=1")),
+        pystray.MenuItem("Quit PC2Sonos", quit_app),
+    )
 
+
+def run_tray(config, on_quit=None):
+    """Blocks until the tray icon is closed. on_quit, if given, runs before
+    the process exits (used on Linux to restore the default output device)."""
     def quit_app(icon, item):
         if on_quit is not None:
             try:
@@ -51,13 +92,7 @@ def run_tray(config, on_quit=None):
         icon.stop()
         os._exit(0)
 
-    items = [
-        pystray.MenuItem("Open Dashboard", open_dashboard, default=True),
-        pystray.MenuItem("Export Diagnostics...", export_diagnostics),
-    ]
-    items.append(pystray.MenuItem("Quit PC2Sonos", quit_app))
-
     global _icon
-    icon = pystray.Icon("pc2sonos", make_image(), "PC2Sonos", pystray.Menu(*items))
+    icon = pystray.Icon("pc2sonos", make_image(), "PC2Sonos", _menu(config, quit_app))
     _icon = icon
     icon.run()

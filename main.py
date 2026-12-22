@@ -269,6 +269,14 @@ def main():
         if sys.platform.startswith("linux") and os.environ.get("PC2SONOS_OPEN"):
             import webbrowser
             webbrowser.open(f"http://127.0.0.1:{config['http_port']}")
+        elif sys.platform == "win32":
+            # started again (Start menu, desktop shortcut) while it is
+            # already in the tray: that means "show me PC2Sonos"
+            try:
+                import app_window
+                app_window.open_dashboard()
+            except Exception as e:
+                print(f"[window] couldn't open the dashboard: {e}")
         return
 
     # first thing after that -- so a crash in anything below this line
@@ -375,6 +383,13 @@ def main():
 
     threading.Thread(target=stream_keeper, daemon=True).start()
 
+    # keyboard shortcuts and going quiet for calls
+    try:
+        import extras
+        extras.start_background(stop_event)
+    except Exception as e:
+        print(f"[extras] shortcuts and call detection unavailable: {e}")
+
     try:
         from tray_icon import run_tray
         on_quit = None
@@ -396,12 +411,17 @@ def main():
         # so there's still a visible sign it started. The dashboard is one
         # click away on the tray icon whenever it's wanted.
         first_run = not config.get("has_launched_before")
+        # also after an update that has something new to show (once): the
+        # person just ran the installer, so they are there to see it
+        from whats_new import WHATS_NEW_VERSION
+        show = (first_run or not config.get("wizard_done")
+                or config.get("last_seen_version") != WHATS_NEW_VERSION)
         if not _wait_for_http(config["http_port"], stop_event, timeout=30):
             return
-        if first_run:
+        if show:
             try:
-                import webbrowser
-                webbrowser.open(f"http://127.0.0.1:{config['http_port']}")
+                import app_window
+                app_window.open_dashboard()
             except Exception as e:
                 print(f"[web] couldn't auto-open the dashboard: {e}")
         else:

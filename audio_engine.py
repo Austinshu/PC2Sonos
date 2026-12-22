@@ -19,6 +19,7 @@ tune local_delay_ms until they land together.
 """
 
 import audioop
+import collections
 import math
 import os
 import queue
@@ -59,6 +60,46 @@ class Broadcaster:
         # nobody can hear (see sonos_ctl.RESYNC_QUIET_SECONDS)
         self._quiet_since = None
         self._last_publish = time.monotonic()
+        # sound of our own (the welcome chime, the setup test sound) waiting
+        # to be mixed over whatever is being captured -- see play_over()
+        self._overlay = bytearray()
+        self._overlay_lock = threading.Lock()
+        # the last couple of seconds published, for giving a speaker that
+        # just connected a reserve of audio to start with -- see recent()
+        self._recent = collections.deque(maxlen=128)
+
+    def recent(self, seconds, bytes_per_second):
+        """The most recent `seconds` of audio, oldest first, as one bytes
+        object (less if that much hasn't been published yet)."""
+        want = int(seconds * bytes_per_second)
+        if want <= 0:
+            return b""
+        chunks, have = [], 0
+        for chunk in reversed(list(self._recent)):
+            chunks.append(chunk)
+            have += len(chunk)
+            if have >= want:
+                break
+        data = b"".join(reversed(chunks))
+        return data[len(data) - want:] if len(data) > want else data
+
+    def play_over(self, pcm):
+        """Mixes 16-bit PCM in the current capture format over the audio
+        from here on, so it comes out of Sonos and the PC speakers along
+        with (not instead of) whatever is playing."""
+        with self._overlay_lock:
+            self._overlay += pcm
+
+    def _mix_overlay(self, chunk):
+        with self._overlay_lock:
+            part = bytes(self._overlay[:len(chunk)])
+            del self._overlay[:len(chunk)]
+        if len(part) < len(chunk):
+            part += b"\x00" * (len(chunk) - len(part))
+        try:
+            return audioop.add(chunk, part, 2)
+        except Exception:
+            return chunk
 
     def quiet_for(self):
         """Seconds the audio has been silent for; 0 while there is sound.
@@ -83,6 +124,9 @@ class Broadcaster:
             self._subs.pop(sid, None)
 
     def publish(self, chunk):
+        if self._overlay:
+            chunk = self._mix_overlay(chunk)
+        self._recent.append(chunk)
         self._update_level(chunk)
         with self._lock:
             subs = list(self._subs.items())
@@ -357,9 +401,25 @@ def _harden_audio_scheduling():
             _scheduling_status["timer_1ms"] = ctypes.WinDLL("winmm").timeBeginPeriod(1) == 0
         except Exception as e:
             print(f"[audio] couldn't request a 1ms timer: {e}")
+        try:
+            # One step above ordinary programs, so a game or a big download
+            # using every core can't hold up the audio on its way to the
+            # speaker: uncompressed, the speaker has only a tenth of a
+            # second in hand. PC2Sonos itself uses very little processor.
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            ABOVE_NORMAL_PRIORITY_CLASS = 0x8000
+            _scheduling_status["above_normal"] = bool(kernel32.SetPriorityClass(
+                kernel32.GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+        except Exception as e:
+            print(f"[audio] couldn't raise PC2Sonos's priority: {e}")
     print(f"[audio] scheduling: background throttling opt-out "
           f"{'on' if _scheduling_status['throttling_opt_out'] else 'unavailable'}, "
-          f"1ms timer {'on' if _scheduling_status['timer_1ms'] else 'unavailable'}")
+          f"1ms timer {'on' if _scheduling_status['timer_1ms'] else 'unavailable'}, "
+          f"priority {'above normal' if _scheduling_status.get('above_normal') else 'normal'}")
 
 
 def _register_audio_thread():

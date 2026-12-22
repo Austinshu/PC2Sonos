@@ -2,6 +2,7 @@
 
 import audioop
 import io
+import os
 import ipaddress
 import queue
 import re
@@ -30,9 +31,9 @@ app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # generous cap on an uploa
 
 UPLOAD_DIR = APP_DIR / "uploads"
 
-# Streaming quality (config.sonos_stream_quality): "compressed", the
-# default, sends Sonos MP3 (see STREAM_FORMATS and stream_wav); "full" and
-# "reduced" send uncompressed audio. "Reduced" sends Sonos
+# Streaming quality (config.sonos_stream_quality): "full", the default, and
+# "reduced" send uncompressed audio; "compressed" sends Sonos MP3 (see
+# STREAM_FORMATS and stream_wav). "Reduced" sends Sonos
 # MONO at the normal capture rate: half the bandwidth of stereo, in a
 # format Sonos plays natively. It used to halve the sample rate instead
 # (to 22050Hz), which a real Sonos cut in and out on -- the very thing the
@@ -492,6 +493,7 @@ DASHBOARD_HTML = """
 <div class="card">
   <button id="takeBack" onclick="takeBack()">Play PC audio on Sonos</button>
   <div id="takeBackStatus" style="font-size:13px; color:#888; margin-top:8px; text-align:center;">Takes your speakers back if a TV or another app has taken them over.</div>
+  <!--X16:takeback-->
 </div>
 
 <div class="card" id="platformBanner" style="display:none;">
@@ -510,6 +512,7 @@ DASHBOARD_HTML = """
   </details>
 </div>
 
+<!--X16:top-->
 <div class="stat-row">
   <div class="stat-tile">
     <div class="stat-label">Streaming</div>
@@ -575,6 +578,7 @@ DASHBOARD_HTML = """
   </details>
 </div>
 
+<!--X16:row-->
 <div class="grid">
 <div class="grid-col">
 
@@ -607,6 +611,7 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
+<!--X16:col-->
 </div>
 <div class="grid-col">
 
@@ -617,14 +622,15 @@ DASHBOARD_HTML = """
   </div>
   <details class="info-toggle">
     <summary>&#9432; What does this do?</summary>
-    <div class="card-desc">Low bandwidth sends Sonos compressed stereo (MP3, 256 kbps): about a sixth of the data, so a speaker on busy Wi-Fi is far less likely to cut in and out. The sound reaches the speaker a little later than with Uncompressed. Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay; pick it if your speakers are wired or you need the tightest sync with video. Uncompressed mono is half of that. Your PC speakers are never affected.</div>
+    <div class="card-desc">Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay, so Sonos stays closest to your PC and to video. Low bandwidth sends compressed stereo (MP3, 256 kbps): about a sixth of the data, for a speaker on Wi-Fi that cuts in and out. It reaches the speaker about a second later. Uncompressed mono is half the data of Uncompressed. Your PC speakers are never affected.</div>
   </details>
   <select id="streamQuality" onchange="setStreamQuality()" style="width:100%; padding:6px; background:#111; color:#eee; border:1px solid #333; border-radius:6px;">
-    <option value="compressed">Low bandwidth (recommended)</option>
-    <option value="full">Uncompressed (shortest delay)</option>
+    <option value="full">Uncompressed (best sync)</option>
+    <option value="compressed">Low bandwidth (if it cuts out)</option>
     <option value="reduced">Uncompressed mono</option>
   </select>
   <div id="streamQualityResult" style="margin-top:8px; font-size:12px; color:#888;"></div>
+  <!--X16:quality-->
 </div>
 
 <div class="card">
@@ -1801,9 +1807,16 @@ async function saveParty(){
 loadParty(true);
 setInterval(() => loadParty(false), 1000);
 </script>
+<!--X16:end-->
 </body>
 </html>
 """
+
+
+import extras
+import extras_ui
+app.register_blueprint(extras.bp)
+DASHBOARD_HTML = extras_ui.inject(DASHBOARD_HTML)
 
 
 @app.route("/")
@@ -2131,7 +2144,7 @@ def api_stream_quality():
     old format; there's no way to change that mid-stream), the same
     way switching capture mode already does."""
     if request.method == "GET":
-        return jsonify({"quality": config.get("sonos_stream_quality", "compressed")})
+        return jsonify({"quality": config.get("sonos_stream_quality", "full")})
     data = request.get_json(force=True)
     quality = data.get("quality")
     if quality not in ("compressed", "full", "reduced"):
@@ -2703,6 +2716,18 @@ class _StreamEncoder:
             pass
 
 
+_debug_stall_until = [0.0]
+
+if os.environ.get("PC2SONOS_STREAM_DEBUG") or config.get("stream_debug"):
+    @app.route("/api/debug/stall")
+    def api_debug_stall():
+        """Testing only (never registered in normal use): hold back every
+        stream for ?ms= milliseconds, as a Wi-Fi drop would."""
+        ms = min(5000, max(0, request.args.get("ms", 500, type=int)))
+        _debug_stall_until[0] = time.monotonic() + ms / 1000.0
+        return jsonify({"ok": True, "ms": ms})
+
+
 @app.route("/stream/<uid>.wav", defaults={"fmt": "wav"})
 @app.route("/stream/<uid>.flac", defaults={"fmt": "flac"})
 @app.route("/stream/<uid>.mp3", defaults={"fmt": "mp3"})
@@ -2712,8 +2737,31 @@ def stream_wav(uid, fmt="wav"):
         pad_bytes = max(0, min(int(request.args.get("pad", STREAM_FORMATS[fmt]["pad"])), 2_000_000))
     except (TypeError, ValueError):
         pad_bytes = STREAM_FORMATS[fmt]["pad"]
+    # the speaker's connection: first in line on the network (net_priority.py)
+    try:
+        import net_priority
+        applied = net_priority.prioritize(request.environ.get("werkzeug.socket"))
+        if applied and request.remote_addr not in ("127.0.0.1", "::1"):
+            print(f"[stream] {uid} connected from {request.remote_addr} ({', '.join(applied)})")
+    except Exception as e:
+        print(f"[stream] couldn't prioritize the connection: {e}")
+    # ?reserve=N (ms) overrides the configured reserve, for measuring
+    try:
+        reserve_ms = max(0, min(int(request.args.get("reserve", config.get("sonos_reserve_ms", 0))), 2000))
+    except (TypeError, ValueError):
+        reserve_ms = 0
+
+    request_addr = request.remote_addr
+    speaker_sock = request.environ.get("werkzeug.socket")
 
     def generate():
+        # the thread feeding a speaker is as time-critical as the capture
+        # thread: on a busy PC it must still run on time
+        try:
+            from audio_engine import _register_audio_thread
+            _register_audio_thread()
+        except Exception:
+            pass
         in_rate = config["sample_rate"]
         channels = config["channels"]
         sample_width = config["sample_width"]
@@ -2732,11 +2780,27 @@ def stream_wav(uid, fmt="wav"):
             out_rate = resampler.out_rate
 
         encoder = None
+        head_start = b""
         if fmt == "wav":
             yield wav_header(out_rate, 1 if mono else channels, sample_width)
+            # the reserve: the last moment of audio again, all at once. The
+            # speaker starts playing as soon as it would have anyway, but
+            # from that much further back, so it has that much in hand.
+            head_start = broadcaster.recent(reserve_ms / 1000.0, in_rate * channels * sample_width)
         else:
             encoder = _StreamEncoder(fmt, out_rate, 1 if mono else channels, pad_bytes=pad_bytes)
         sid, q = broadcaster.subscribe(maxlen=200)
+        # when this connection's audio starts, on our clock: with the
+        # speaker's playback position it gives how far behind the speaker
+        # plays (sonos_ctl.SpeakerManager.lag_ms)
+        speaker_mgr.stream_began(uid, request_addr, time.monotonic() - len(head_start) / float(in_rate * channels * sample_width))
+        if head_start:
+            if resampler is not None:
+                head_start = resampler.process(head_start)
+            if mono and head_start:
+                head_start = audioop.tomono(head_start, sample_width, 0.5, 0.5)
+            if head_start:
+                yield head_start
         # Sonos pulls this over HTTP in real time. If this generator ever
         # falls a little behind for a moment -- a GC pause, another
         # request briefly hogging the GIL on Flask's dev server, a slow
@@ -2770,8 +2834,31 @@ def stream_wav(uid, fmt="wav"):
         silence = b"\x00" * (CHUNK * channels * sample_width)
         sent_up_to = time.monotonic()
         filling = False
+        # How the speaker is taking the stream, for telling "the PC sent it
+        # late" from "the speaker didn't read it" from "neither" when
+        # someone reports cut-outs: a line whenever a stretch looked off
+        # (always, with PC2SONOS_STREAM_DEBUG set).
+        stats_from = time.monotonic()
+        slowest_write = slowest_wait = 0.0
+        most_backlog = filled = sent_bytes = 0
+        debug_stats = bool(os.environ.get("PC2SONOS_STREAM_DEBUG") or config.get("stream_debug"))
+        # Recovery: notice the speaker's connection dropping out (see
+        # net_priority.StallWatch) and have its stream restarted once data
+        # flows again. Uncompressed only knows its byte rate up front; the
+        # compressed formats rely on outright stalls and slow writes.
+        import net_priority
+        from_speaker = request_addr not in ("127.0.0.1", "::1")
+        stall_watch = net_priority.StallWatch(
+            out_rate * (1 if mono else channels) * sample_width if fmt == "wav" else 0)
+        stall_looked = 0.0
         try:
             while True:
+                asked = time.monotonic()
+                if from_speaker and asked - stall_looked >= 0.2:
+                    stall_looked = asked
+                    why = stall_watch.feed(net_priority.tcp_info(speaker_sock))
+                    if why:
+                        speaker_mgr.note_stall(uid, why)
                 try:
                     wait = sent_up_to + chunk_s + (0 if filling else 0.25) - time.monotonic()
                     chunk = q.get(timeout=max(0.001, wait))
@@ -2779,7 +2866,21 @@ def stream_wav(uid, fmt="wav"):
                 except queue.Empty:
                     chunk, filling = silence, True
                     sent_up_to += chunk_s
+                    filled += 1
                 backlog = q.qsize()
+                slowest_wait = max(slowest_wait, time.monotonic() - asked)
+                most_backlog = max(most_backlog, backlog)
+                if asked - stats_from >= 15:
+                    if debug_stats or slowest_write > 0.15 or slowest_wait > 0.15 or most_backlog > 12 or filled:
+                        print(f"[stream] {uid}: last {asked - stats_from:.0f}s: sent "
+                              f"{sent_bytes / (out_rate * (1 if mono else channels) * sample_width):.2f}s"
+                              f"{'' if fmt == 'wav' else ' (' + str(sent_bytes) + ' bytes)'}, "
+                              f"slowest write {slowest_write * 1000:.0f}ms, "
+                              f"longest wait for audio {slowest_wait * 1000:.0f}ms, "
+                              f"most backlog {most_backlog} chunks, silence filled {filled}x")
+                    stats_from = asked
+                    slowest_write = slowest_wait = 0.0
+                    most_backlog = filled = sent_bytes = 0
                 skip = guard.check(backlog, time.monotonic())
                 if skip:
                     dropped = 0
@@ -2794,6 +2895,9 @@ def stream_wav(uid, fmt="wav"):
                     # trace anywhere to diagnose it from. Throttled to
                     # once per 5s so a bad stretch doesn't flood the log.
                     now = time.monotonic()
+                    if dropped:
+                        import health
+                        health.note_cutout(uid)
                     if dropped and now - last_trim_log > 5:
                         last_trim_log = now
                         why = ("the speaker stopped reading" if backlog > guard.hard
@@ -2817,7 +2921,18 @@ def stream_wav(uid, fmt="wav"):
                     chunk = encoder.encode(chunk)
                     if not chunk:
                         continue
+                sent_bytes += len(chunk)
+                if debug_stats:
+                    while time.monotonic() < _debug_stall_until[0]:
+                        time.sleep(0.01)      # /api/debug/stall: pretend the link dropped
+                handed_over = time.monotonic()
                 yield chunk
+                # back here once the server has written that chunk to the
+                # speaker's socket: a long time means the speaker wasn't reading
+                wrote = time.monotonic() - handed_over
+                slowest_write = max(slowest_write, wrote)
+                if wrote >= 0.35 and from_speaker:
+                    speaker_mgr.note_stall(uid, f"it didn't take any audio for {wrote * 1000:.0f}ms")
         finally:
             broadcaster.unsubscribe(sid)
             if encoder is not None:

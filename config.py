@@ -107,6 +107,24 @@ DEFAULT_CONFIG = {
     # silence on this PC, so whole-system capture goes straight to capturing
     # all programs directly. Choosing a capture method again clears it.
     "loopback_silent": False,
+    # --- 1.6 ---
+    # Saved speaker line-ups: [{"name": str, "speakers": {uid: volume}}]
+    "presets": [],
+    # Global keyboard shortcuts (Windows). Off until switched on in the
+    # dashboard, so nothing grabs a key combination unasked.
+    "hotkeys_enabled": False,
+    "hotkeys": {"mute": "ctrl+alt+m", "take_over": "ctrl+alt+p",
+                "volume_up": "ctrl+alt+up", "volume_down": "ctrl+alt+down"},
+    # The keyboard's own volume keys move the Sonos volume instead of
+    # Windows' (which is the virtual cable while PC2Sonos runs).
+    "media_volume_keys": False,
+    # Mute Sonos while a call or meeting app is using the microphone.
+    "pause_on_calls": False,
+    # Open the dashboard in its own window instead of a browser tab.
+    "open_in_app_window": True,
+    # First-run setup and the "what's new" panel
+    "wizard_done": False,
+    "last_seen_version": "",
     # Which local output device(s) get the delayed PC-speaker feed, as a
     # list of device names/substrings. Empty (the default) = auto-pick the
     # first real (non-virtual) WASAPI output device, same as always. More
@@ -166,13 +184,19 @@ DEFAULT_CONFIG = {
     # webapp.block_foreign_requests.
     "dashboard_hostnames": [],
     # What is sent to Sonos (never the local PC-speaker path):
-    #   "compressed" (default) -- MP3 at 256kbps, a sixth of the data of
-    #       "full". Most Sonos speakers are on crowded 2.4GHz Wi-Fi, where
-    #       the uncompressed stream is what cuts out. Starts a little later
-    #       than "full" (see webapp.STREAM_FORMATS).
-    #   "full" -- uncompressed stereo, 1.5Mbps: the lowest delay.
+    #   "full" (default) -- uncompressed stereo, 1.5Mbps: the lowest delay,
+    #       so Sonos stays closest to the PC. Low bandwidth was the default
+    #       for a while; the second it adds (the reserve it needs not to cut
+    #       out, see webapp.STREAM_FORMATS) was noticeable out of sync.
+    #   "compressed" -- MP3 at 256kbps, a sixth of the data, for a speaker
+    #       on Wi-Fi too busy for "full". The dashboard offers this switch
+    #       in a banner when it sees a speaker cutting out (health.py).
     #   "reduced" -- uncompressed mono, half of "full".
-    "sonos_stream_quality": "compressed",
+    "sonos_stream_quality": "full",
+    # Uncompressed only: how much audio (ms) a speaker is handed the moment
+    # it connects, on top of what it buffers by itself (about 0.3s). That is
+    # its reserve against Wi-Fi hiccups -- and exactly that much extra delay.
+    "sonos_reserve_ms": 0,
     "speakers": {},  # uid -> {"enabled": bool, "volume": int}
     # Normally the app finds speakers by SSDP multicast and these stay
     # empty. They only matter when the Sonos speakers are on a different
@@ -287,6 +311,10 @@ def load_config():
             _migrate_single_app_capture(merged)
             _migrate_local_volume(cfg, merged)
             _migrate_render_device(cfg, merged)
+            # someone already using PC2Sonos doesn't need the first-run
+            # setup when they update to the version that introduced it
+            if "wizard_done" not in cfg and cfg.get("has_launched_before"):
+                merged["wizard_done"] = True
             # anything else here used to crash the audio engine at every
             # launch; fall back to auto-pick instead
             if not is_device_list(merged["render_devices"]):

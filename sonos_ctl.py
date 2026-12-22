@@ -43,6 +43,99 @@ RESYNC_INTERVAL_SECONDS = 3 * 60 * 60
 RESYNC_QUIET_SECONDS = 30 * 60
 RESYNC_QUIET_GAP = 1.5  # seconds of silence that count as a gap
 
+# Falling behind. When the Wi-Fi to a speaker hiccups for longer than the
+# speaker has audio in hand (about 0.3s, uncompressed), it goes quiet for a
+# moment and then carries on from where it stopped -- so from then on it
+# plays that much later than before, and no longer lines up with the PC's
+# own speakers. Nothing in its transport state shows this; its playback
+# position does, by advancing less than the clock. The watchdog measures
+# that every SLIP_CHECK_SECONDS and, once a speaker is SLIP_RESYNC_SECONDS
+# behind, reconnects it in the next silent gap, which puts it back in step.
+# A speaker that hiccuped its way SLIP_FORCE_SECONDS behind is reconnected
+# after SLIP_MAX_WAIT_SECONDS even with no gap: by then one more short cut
+# is the lesser evil. Slow drift between the two clocks only ever gets the
+# silent-gap treatment.
+SLIP_CHECK_SECONDS = 20
+# Recovery. A speaker whose connection dropped out (webapp's stream loop
+# sees it stop receiving) or that went quiet twice in a row is restarted:
+# a speaker that ran dry keeps stuttering on the old connection, and a
+# fresh one plays cleanly. Wait RECOVER_SETTLE_SECONDS after the last sign
+# of trouble (restarting into a dead link achieves nothing), and at most
+# once per RECOVER_MIN_GAP_SECONDS.
+RECOVER_SETTLE_SECONDS = 0.6
+RECOVER_MIN_GAP_SECONDS = 12
+RECOVER_FORGET_SECONDS = 30
+HICCUP_REPEAT_SECONDS = 90
+SLIP_RESYNC_SECONDS = 0.2
+SLIP_HICCUP_SECONDS = 0.12
+SLIP_FORCE_SECONDS = 0.4
+SLIP_MAX_WAIT_SECONDS = 300
+
+
+def playback_offset(zone, timeout=1.6, poll=0.04, clock=time.monotonic, sleep=time.sleep):
+    """(clock time - playback position) taken at the instant the position
+    ticks over to a new second, so it is good to a few hundredths rather
+    than the position's own one-second steps. It rises by exactly as long
+    as the speaker spent not playing. None if the position didn't tick."""
+    last = None
+    deadline = clock() + timeout
+    while clock() < deadline:
+        info = zone.avTransport.GetPositionInfo([("InstanceID", 0)])
+        now = clock()
+        rt = _reltime_to_seconds(info.get("RelTime", ""))
+        if rt is None:
+            return None
+        if last is not None and rt != last:
+            return now - rt
+        last = rt
+        sleep(poll)
+    return None
+
+
+class SlipTracker:
+    """How far one speaker's playback has fallen behind since its stream
+    started. feed() it playback_offset() readings."""
+
+    def __init__(self):
+        self.base = None        # the offset when the stream was fresh
+        self.last = None
+        self.slip = 0.0         # seconds behind now
+        self.hiccups = 0.0      # of that, how much came in sudden jumps
+        self.behind_since = None
+
+    def feed(self, offset, now):
+        """Returns the size of a fresh hiccup (seconds), else 0."""
+        if offset is None:
+            return 0.0
+        if self.base is None or offset < self.base - 0.5:
+            # first reading, or the position started over (someone else
+            # restarted the stream): this is the new starting point
+            self.__init__()
+            self.base = self.last = offset
+            return 0.0
+        jump = offset - self.last
+        self.last = offset
+        self.slip = offset - self.base
+        hiccup = jump if jump >= SLIP_HICCUP_SECONDS else 0.0
+        self.hiccups += hiccup
+        if self.slip >= SLIP_RESYNC_SECONDS:
+            if self.behind_since is None:
+                self.behind_since = now
+        else:
+            self.behind_since = None
+        return hiccup
+
+    def wants_resync(self, now, quiet_for):
+        """'gap', 'forced' or ''."""
+        if self.behind_since is None:
+            return ""
+        if quiet_for >= RESYNC_QUIET_GAP:
+            return "gap"
+        if (self.hiccups >= SLIP_FORCE_SECONDS
+                and now - self.behind_since >= SLIP_MAX_WAIT_SECONDS):
+            return "forced"
+        return ""
+
 
 def _sweep_lan_for_sonos(timeout=0.4):
     """IPs on this PC's own /24 with Sonos's control port (1400) open.
@@ -247,6 +340,14 @@ class SpeakerManager:
         # give you a clean slate.
         self._last_dropout = {}
         self._dropout_count = {}
+        self.muted = False  # by us: see set_muted()
+        self._stream_began = {}   # uid -> our clock time its current stream's audio starts
+        self._slip = {}           # uid -> SlipTracker, see SLIP_CHECK_SECONDS
+        self._slip_checked = {}   # uid -> monotonic time of the last reading
+        self._stalled = {}        # uid -> (monotonic time of the last sign of trouble, why)
+        self._last_recovery = {}  # uid -> monotonic time its stream was last restarted to recover
+        self._last_hiccup = {}    # uid -> monotonic time it last went quiet
+        self.recoveries = 0
         # see check_soon()
         self.wake = threading.Event()
         self._fast_until = 0.0
@@ -635,6 +736,49 @@ class SpeakerManager:
                 names.append(zone.player_name)
         return names
 
+    def set_muted(self, muted):
+        """Mutes or unmutes every switched-on speaker (the stream keeps
+        running, so unmuting is instant). Returns the names it reached."""
+        with self._lock:
+            items = list(self.speakers.items())
+        names = []
+        for uid, zone in items:
+            if not config["speakers"].get(uid, {}).get("enabled", True):
+                continue
+            try:
+                zone.mute = bool(muted)
+                names.append(self.names.get(uid, uid))
+            except Exception as e:
+                print(f"[sonos] couldn't {'mute' if muted else 'unmute'} "
+                      f"{self.names.get(uid, uid)}: {e}")
+        self.muted = bool(muted)
+        return names
+
+    def nudge_volume(self, step):
+        """Every switched-on speaker up or down by `step` points."""
+        for s in self.list():
+            if s["enabled"]:
+                self.set_volume(s["uid"], s["volume"] + step)
+
+    def current_preset(self):
+        """The speakers that are on right now and their volumes, in the
+        shape apply_preset() takes."""
+        return {s["uid"]: s["volume"] for s in self.list() if s["enabled"]}
+
+    def apply_preset(self, speakers, base_url):
+        """Turns on exactly the speakers in `speakers` (uid -> volume) at
+        those volumes, and the rest off. Speakers that aren't on the network
+        right now are skipped. Returns the names switched on."""
+        names = []
+        for s in self.list():
+            want = s["uid"] in speakers
+            if want:
+                self.set_volume(s["uid"], speakers[s["uid"]])
+                names.append(s["name"])
+            if want != s["enabled"]:
+                self.set_enabled(s["uid"], want, base_url)
+        return names
+
     def request_rescan(self):
         """One immediate discovery pass, plus a nudge for the on_demand
         loop (which is otherwise idle). Returns rediscover()'s status."""
@@ -656,6 +800,9 @@ class SpeakerManager:
     def start_stream(self, uid, zone, base_url):
         self._boot_started.add(uid)
         self._last_auto_restart[uid] = time.monotonic()
+        self._slip.pop(uid, None)            # a fresh stream is back in step
+        # first reading once it has settled, then every SLIP_CHECK_SECONDS
+        self._slip_checked[uid] = time.monotonic() - SLIP_CHECK_SECONDS + 12
         try:
             url = stream_url(base_url, uid)
             _effective_zone(zone).play_uri(url, meta=_track_metadata(_current_track_title()))
@@ -717,6 +864,83 @@ class SpeakerManager:
             if ms is not None:
                 results[uid] = ms
         return results
+
+    def _check_slip(self, uid, zone, target, base_url, quiet_for):
+        """One falling-behind reading for a playing speaker, and the
+        reconnect that puts it back in step when it is due."""
+        try:
+            offset = playback_offset(target)
+        except Exception:
+            return
+        now = time.monotonic()
+        tracker = self._slip.setdefault(uid, SlipTracker())
+        first = tracker.base is None
+        hiccup = tracker.feed(offset, now)
+        if first and self.lag_ms(uid) is not None:
+            print(f"[sonos] {zone.player_name} plays {self.lag_ms(uid)}ms behind the PC")
+        if hiccup:
+            import health
+            health.note_cutout(uid)
+            print(f"[sonos] {zone.player_name} went quiet for about {hiccup * 1000:.0f}ms "
+                  f"(its connection hiccuped); it is now {tracker.slip * 1000:.0f}ms behind")
+            if now - self._last_hiccup.get(uid, -1e9) <= HICCUP_REPEAT_SECONDS:
+                self.note_stall(uid, "it keeps going quiet")
+            else:
+                # look again soon: once is a blip, twice is a speaker that
+                # is stuttering and needs its stream restarted
+                self._slip_checked[uid] = now - SLIP_CHECK_SECONDS + 6
+            self._last_hiccup[uid] = now
+        why = tracker.wants_resync(now, quiet_for)
+        if why:
+            print(f"[sonos] {zone.player_name} is {tracker.slip * 1000:.0f}ms behind; reconnecting "
+                  f"{'in this silent gap' if why == 'gap' else 'now (no silent gap came up)'} "
+                  f"to put it back in step")
+            self.start_stream(uid, zone, base_url)
+
+    def note_stall(self, uid, why):
+        """webapp/_check_slip: `uid`'s speaker just showed a sign of having
+        run dry. The watchdog restarts its stream once things settle."""
+        first = uid not in self._stalled
+        self._stalled[uid] = (time.monotonic(), why)
+        if first:
+            self.check_soon()
+
+    def recovery_due(self, uid, now):
+        """The reason to restart `uid`'s stream now, or ''."""
+        stall = self._stalled.get(uid)
+        if not stall:
+            return ""
+        if now - stall[0] > RECOVER_FORGET_SECONDS:
+            self._stalled.pop(uid, None)
+            return ""
+        if (now - stall[0] < RECOVER_SETTLE_SECONDS
+                or now - self._last_recovery.get(uid, -1e9) < RECOVER_MIN_GAP_SECONDS):
+            return ""
+        self._stalled.pop(uid, None)
+        self._last_recovery[uid] = now
+        self.recoveries += 1
+        return stall[1]
+
+    def stream_began(self, uid, addr, when):
+        """webapp: a connection for `uid`'s stream started sending audio that
+        was captured at `when` (our clock). Only a speaker's own connection
+        counts, not the dashboard or a test on this PC."""
+        if addr not in ("127.0.0.1", "::1"):
+            self._stream_began[uid] = when
+
+    def lag_ms(self, uid):
+        """How long after the PC captured a sound the speaker plays it (its
+        buffer; the speaker's own electronics add a little more), or None
+        before it has been measured."""
+        tracker = self._slip.get(uid)
+        began = self._stream_began.get(uid)
+        if not tracker or tracker.last is None or began is None:
+            return None
+        return int((tracker.last - began) * 1000)
+
+    def slip_ms(self, uid):
+        tracker = self._slip.get(uid)
+        return int(tracker.slip * 1000) if tracker else 0
 
     def check_soon(self):
         """Something just went wrong with a stream (the speaker stopped
@@ -818,12 +1042,22 @@ class SpeakerManager:
                 from audio_engine import broadcaster
                 in_a_gap = (age >= RESYNC_QUIET_SECONDS
                             and broadcaster.quiet_for() >= RESYNC_QUIET_GAP)
-                if in_a_gap or age >= RESYNC_INTERVAL_SECONDS:
+                recover = self.recovery_due(uid, now)
+                if recover:
+                    import health
+                    health.note_cutout(uid)
+                    print(f"[sonos] recovery: {zone.player_name}'s connection dropped out ({recover}); "
+                          f"restarting its stream so it plays cleanly again")
+                    self.start_stream(uid, zone, base_url)
+                elif in_a_gap or age >= RESYNC_INTERVAL_SECONDS:
                     print(f"[sonos] watchdog: periodic resync for {zone.player_name} "
                           f"({'during a silent gap' if in_a_gap else 'no silent gap came up'}; "
                           f"reconnecting to reset any Sonos-side sync drift "
                           f"from the long-running connection)")
                     self.start_stream(uid, zone, base_url)
+                elif now - self._slip_checked.get(uid, 0) >= SLIP_CHECK_SECONDS:
+                    self._slip_checked[uid] = now
+                    self._check_slip(uid, zone, target, base_url, broadcaster.quiet_for())
             elif ours:
                 self.streams[uid] = False
                 now = time.monotonic()
@@ -831,6 +1065,8 @@ class SpeakerManager:
                     self._last_auto_restart[uid] = now
                     self._last_dropout[uid] = now
                     self._dropout_count[uid] = self._dropout_count.get(uid, 0) + 1
+                    import health
+                    health.note_cutout(uid)
                     print(f"[sonos] watchdog: {zone.player_name} stopped "
                           f"(state={state}); restarting stream")
                     self.start_stream(uid, zone, base_url)

@@ -104,6 +104,27 @@ def prompt_install_dir():
     return default
 
 
+def installed_dir():
+    """Where PC2Sonos is installed now, from its Apps & Features entry, or
+    None on a PC that doesn't have it."""
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, UNINSTALL_KEY) as k:
+                for value in ("InstallLocation", "DisplayIcon"):
+                    try:
+                        raw = str(winreg.QueryValueEx(k, value)[0]).strip('"')
+                    except OSError:
+                        continue
+                    path = Path(raw)
+                    if path.suffix.lower() == ".exe":
+                        path = path.parent
+                    if raw and (path / f"{APP_NAME}.exe").exists():
+                        return path
+        except OSError:
+            pass
+    return None
+
+
 def cable_present():
     try:
         from windows_audio import list_playback_devices
@@ -342,13 +363,18 @@ def main():
     say("   PC audio on your Sonos speakers, in sync.")
     say("==============================================")
     say("")
+    # --update: started by PC2Sonos's own "Update now" button. Same steps,
+    # but nothing is asked: it goes where PC2Sonos already is, leaves the
+    # Windows sound output as the person has it, and closes when done.
+    updating = "--update" in sys.argv[1:]
     if not ctypes.windll.shell32.IsUserAnAdmin():
         say("Please run this installer as Administrator (it needs to")
         say("install the virtual audio driver once).")
-        input("Press Enter to exit...")
+        if not updating:
+            input("Press Enter to exit...")
         return 1
 
-    install_dir = prompt_install_dir()
+    install_dir = (installed_dir() or default_install_dir()) if updating else prompt_install_dir()
 
     say("[1/7] Installing app files...")
     say(f"  installing to {install_dir}")
@@ -358,7 +384,9 @@ def main():
     ok = install_cable_driver()
 
     say("[3/7] Audio routing...")
-    if ok:
+    if ok and updating:
+        say("  left as it is (updating)")
+    elif ok:
         set_default_output()
     else:
         say("  skipped (driver not installed)")
@@ -384,7 +412,8 @@ def main():
     # on every launch, not just this first one. Doing it here too would
     # just open two browser tabs to the same page.
     say("")
-    input("Press Enter to close this window...")
+    if not updating:
+        input("Press Enter to close this window...")
     return 0
 
 
@@ -394,5 +423,8 @@ if __name__ == "__main__":
     except Exception:
         import traceback
         traceback.print_exc()
-        input("Setup hit an error (details above). Press Enter to close...")
+        if "--update" not in sys.argv[1:]:
+            input("Setup hit an error (details above). Press Enter to close...")
+        else:
+            time.sleep(8)  # long enough to read, but an update never waits on a keypress
         sys.exit(1)

@@ -375,7 +375,7 @@ assert _page.index('<span class="card-title">PC speaker output') < _page.index('
 # layout: two balanced columns of short cards, with Advanced full-width BELOW them
 # (a tall open Advanced card inside the columns left a hole beside it), and its
 # summary a plain flex row so a long title can't wrap the header below the arrow
-assert _page.count('class="grid-col"') == 2
+assert _page.count('class="grid-col"') == 4, "the main two columns, plus the 1.6 row of two above them"
 assert _page.index('Troubleshooting</span>') < _page.index('class="card advanced"'), \
     "Advanced must sit below the two columns, not inside them"
 assert 'class="card advanced"' in _page and 'display:inline-flex;">\n      <span class="card-icon">' not in _page
@@ -2239,11 +2239,13 @@ _gen.close()
 assert _got == _burst, f"the stream dropped {len(_burst) - len(set(_got) & set(_burst))} of 30 chunks from a burst"
 print("  a burst of audio reaches the speaker whole, in order OK")
 
-# Low bandwidth (the default): Sonos gets MP3, a sixth of the data, with
-# filler up front so the speaker doesn't wait seconds before it starts.
+# Low bandwidth: Sonos gets MP3, a sixth of the data, with filler up front
+# so the speaker doesn't wait seconds before it starts. Uncompressed is the
+# default (it is the one that lines up with PC speakers).
 import io as _io_lb
 import soundfile as _sf_lb
-assert DEFAULT_CONFIG["sonos_stream_quality"] == "compressed", "low bandwidth is the default"
+assert DEFAULT_CONFIG["sonos_stream_quality"] == "full", "uncompressed is the default"
+assert DEFAULT_CONFIG["sonos_reserve_ms"] == 0, "no added delay by default"
 _q_before = webapp.config["sonos_stream_quality"]
 try:
     webapp.config["sonos_stream_quality"] = "compressed"
@@ -2516,5 +2518,257 @@ assert party_mode.get_status()["active"] is False, "off unless switched on"
 for _k, _v in (("party_min_pct", 70), ("party_max_pct", 140), ("party_boost_db", 0), ("party_distance_ft", 3)):
     webapp.config[_k] = _v
 print("  /api/party clamps settings, stays off by default OK")
+
+print("\n== 1.6: staying in step, priority, presets, shortcuts, calls, health ==")
+# --- a speaker that fell behind is noticed and put back in step ---
+class _TickZone:
+    """A speaker whose position ticks over once a second of fake time."""
+    def __init__(self, started, stalled=0.0):
+        self.started, self.stalled, self.now = started, stalled, started + 10.3
+        self.avTransport = self
+    def GetPositionInfo(self, _args):
+        played = int(self.now - self.started - self.stalled)
+        return {"RelTime": "%d:%02d:%02d" % (played // 3600, played // 60 % 60, played % 60)}
+_tz = _TickZone(started=100.0)
+def _tz_sleep(sec): _tz.now += sec
+_off = sonos_ctl.playback_offset(_tz, clock=lambda: _tz.now, sleep=_tz_sleep, poll=0.02)
+assert abs(_off - 100.0) < 0.05, f"offset should be when the stream began, got {_off}"
+_tz2 = _TickZone(started=100.0, stalled=0.5)
+def _tz2_sleep(sec): _tz2.now += sec
+_off2 = sonos_ctl.playback_offset(_tz2, clock=lambda: _tz2.now, sleep=_tz2_sleep, poll=0.02)
+assert abs((_off2 - _off) - 0.5) < 0.05, "half a second of not playing shows as half a second"
+class _DeadZone:
+    avTransport = None
+    def __init__(self): self.avTransport = self
+    def GetPositionInfo(self, _a): return {"RelTime": "NOT_IMPLEMENTED"}
+assert sonos_ctl.playback_offset(_DeadZone()) is None
+print("  playback position is read to a few hundredths of a second OK")
+
+_st = sonos_ctl.SlipTracker()
+assert _st.feed(None, 0) == 0.0 and _st.base is None
+assert _st.feed(10.00, 0) == 0.0 and _st.wants_resync(1, 99) == "", "the first reading is the baseline"
+assert _st.feed(10.03, 45) == 0.0 and _st.wants_resync(45, 99) == "", "measurement jitter is not a slip"
+assert abs(_st.feed(10.33, 90) - 0.30) < 1e-6, "a sudden 0.3s jump is a hiccup"
+assert _st.wants_resync(91, 0) == "", "music is playing: wait for a gap"
+assert _st.wants_resync(91, sonos_ctl.RESYNC_QUIET_GAP) == "gap", "a silent moment: resync now"
+assert _st.feed(10.48, 135) > 0 and _st.hiccups >= sonos_ctl.SLIP_FORCE_SECONDS
+assert _st.wants_resync(136, 0) == "", "even badly behind, not straight away"
+assert _st.wants_resync(90 + sonos_ctl.SLIP_MAX_WAIT_SECONDS + 1, 0) == "forced", "no gap for 5 minutes: do it anyway"
+_st.feed(2.0, 200)
+assert _st.slip == 0.0 and _st.wants_resync(201, 99) == "", "a restarted stream starts the count over"
+_sd = sonos_ctl.SlipTracker(); _sd.feed(5.0, 0)
+for _i in range(1, 9): _sd.feed(5.0 + 0.03 * _i, _i * 45)      # slow drift, no jumps
+assert _sd.hiccups == 0.0 and _sd.wants_resync(400 + sonos_ctl.SLIP_MAX_WAIT_SECONDS, 0) == "", \
+    "slow drift is never worth an audible restart"
+assert _sd.wants_resync(400, sonos_ctl.RESYNC_QUIET_GAP) == "gap", "but it is fixed in a silent moment"
+print("  hiccups are counted, resync waits for silence, forced only when badly behind OK")
+
+# --- network priority ---
+import socket as _sock16
+import net_priority
+_srv = _sock16.socket(); _srv.bind(("127.0.0.1", 0)); _srv.listen(1)
+_cl = _sock16.socket(); _cl.connect(_srv.getsockname()); _acc, _ = _srv.accept()
+assert "no-delay" in net_priority.prioritize(_acc)
+assert _acc.getsockopt(_sock16.IPPROTO_TCP, _sock16.TCP_NODELAY), "audio is sent the moment it's ready"
+assert net_priority.prioritize(None) == []
+_cl.close(); _acc.close(); _srv.close()
+assert net_priority.prioritize(_acc) == [], "a dead socket is not an error"
+print("  speaker connections get no-delay; failures are harmless OK")
+
+# --- recovery: a dropped connection is noticed and the stream restarted ---
+_sw = net_priority.StallWatch(192000)            # 48kHz stereo: 192,000 bytes a second
+_ok = {"in_flight": 4000, "timeouts": 0}
+assert _sw.feed(None) == "" and _sw.feed(_ok) == "" and _sw.feed(_ok) == ""
+assert _sw.feed({"in_flight": 30000, "timeouts": 0}) == "", "0.15s waiting is ordinary Wi-Fi"
+assert "stopped receiving" in _sw.feed({"in_flight": 60000, "timeouts": 0}), "0.3s of audio undelivered = a drop"
+assert "stalled" in _sw.feed({"in_flight": 0, "timeouts": 1}), "a connection timeout is a drop"
+assert _sw.feed({"in_flight": 0, "timeouts": 1}) == "", "reported once, not for ever after"
+_swc = net_priority.StallWatch(0)                # compressed: no byte rate to compare with
+assert _swc.feed({"in_flight": 900000, "timeouts": 3}) == "", "timeouts before we connected aren't ours"
+assert _swc.feed({"in_flight": 900000, "timeouts": 3}) == "" and _swc.feed({"in_flight": 0, "timeouts": 4})
+assert net_priority.tcp_info(None) is None
+_rm = sonos_ctl.SpeakerManager()
+assert _rm.recovery_due("U", 100.0) == ""
+_rm._stalled["U"] = (100.0, "it stopped receiving")
+assert _rm.recovery_due("U", 100.2) == "", "still dropping out: restarting into a dead link does nothing"
+assert _rm.recovery_due("U", 100.05 + sonos_ctl.RECOVER_SETTLE_SECONDS) == "it stopped receiving"
+assert _rm.recoveries == 1 and _rm.recovery_due("U", 101.0) == "", "one restart per drop"
+_rm._stalled["U"] = (103.0, "again")
+assert _rm.recovery_due("U", 105.0) == "", "not twice within seconds: that would be worse than the stutter"
+assert _rm.recovery_due("U", 100.7 + sonos_ctl.RECOVER_MIN_GAP_SECONDS + 0.1) == "again"
+_rm._stalled["U"] = (200.0, "old")
+assert _rm.recovery_due("U", 200.0 + sonos_ctl.RECOVER_FORGET_SECONDS + 1) == "" and "U" not in _rm._stalled, \
+    "a stale report is dropped, not acted on much later"
+_woke = []
+_rm.check_soon = lambda: _woke.append(1)
+_rm.note_stall("V", "x"); _rm.note_stall("V", "y")
+assert _woke == [1] and _rm._stalled["V"][1] == "y", "the watchdog is woken once per drop"
+print("  a dropped connection is detected and its stream restarted once, after it settles OK")
+
+# --- the app's own sounds, mixed over the audio ---
+import sounds
+from audio_engine import Broadcaster as _B16
+_ch = np.frombuffer(sounds.chime(48000, 2), dtype=np.int16)
+assert 1.5 < len(_ch) / 2 / 48000 < 3.0, "the welcome chime is about two seconds"
+assert 2000 < np.abs(_ch).max() < 12000, "clearly audible, never loud"
+assert abs(int(_ch[0])) < 400 and abs(int(_ch[-1])) < 400, "starts and ends without a click"
+assert len(sounds.chime(44100, 1)) < len(sounds.chime(44100, 2))
+_b = _B16(); _sid, _bq = _b.subscribe(maxlen=50)
+_b.play_over(np.full(960, 1000, dtype=np.int16).tobytes())
+_b.publish(np.full(480, 100, dtype=np.int16).tobytes())
+_b.publish(np.full(960, 100, dtype=np.int16).tobytes())
+_m1 = np.frombuffer(_bq.get_nowait(), dtype=np.int16); _m2 = np.frombuffer(_bq.get_nowait(), dtype=np.int16)
+assert (_m1 == 1100).all(), "our sound is added to what's playing, not instead of it"
+assert (_m2[:480] == 1100).all() and (_m2[480:] == 100).all(), "and stops when it has all been played"
+_b.play_over(np.full(480, 30000, dtype=np.int16).tobytes()); _b.publish(np.full(480, 30000, dtype=np.int16).tobytes())
+assert np.frombuffer(_bq.get_nowait(), dtype=np.int16).max() == 32767, "loud + loud clips, never wraps"
+_bps = 48000 * 4
+_r = _B16()
+assert _r.recent(0.5, _bps) == b"" 
+for _i in range(10): _r.publish(bytes([_i]) * 19200)             # ten 0.1s chunks
+_rec = _r.recent(0.25, _bps)
+assert len(_rec) == 48000 and _rec[-1] == 9 and _rec[0] == 7, "the newest audio, oldest first"
+assert len(_r.recent(5, _bps)) == 192000, "no more than there is"
+assert _r.recent(0, _bps) == b""
+print("  chime shape, mixing over live audio, recent-audio buffer OK")
+
+# --- keyboard shortcuts ---
+import hotkeys
+assert hotkeys.parse("ctrl+alt+m") and hotkeys.parse("Ctrl + Alt + M") == hotkeys.parse("ctrl+alt+m")
+assert hotkeys.parse("m") is None, "a bare letter would steal that key from every program"
+assert hotkeys.parse("volumeup") is not None, "a media key needs no modifier"
+for _bad in ("", None, "ctrl+", "hyper+m", "ctrl+alt+notakey", "ctrl+alt"):
+    assert hotkeys.parse(_bad) is None, _bad
+_hk_saved = {k: webapp.config.get(k) for k in ("hotkeys_enabled", "hotkeys", "presets", "media_volume_keys")}
+webapp.config.update(hotkeys_enabled=False, media_volume_keys=False,
+                     hotkeys={"mute": "ctrl+alt+m", "take_over": ""},
+                     presets=[{"name": "Party", "speakers": {"U1": 20}, "hotkey": "ctrl+alt+1"}])
+assert hotkeys.wanted() == [], "off by default: nothing is registered"
+webapp.config["hotkeys_enabled"] = True
+assert hotkeys.wanted() == [("mute", "ctrl+alt+m"), ("preset:Party", "ctrl+alt+1")], hotkeys.wanted()
+webapp.config.update(hotkeys_enabled=False, media_volume_keys=True)
+assert [a for a, _ in hotkeys.wanted()] == ["volume_up", "volume_down", "mute"]
+print("  shortcut parsing and what gets registered OK")
+
+# --- quiet for calls ---
+import call_detect
+assert call_detect.call_app([]) == ""
+assert call_detect.call_app(["C:#Program Files#Zoom#bin#Zoom.exe".split("#")[-1]]) == "Zoom"
+assert call_detect.call_app(["PC2Sonos.exe"]) == "", "our own Party Mode microphone is not a call"
+assert call_detect.call_app(["deadlock.exe", "obs64.exe"]) == "", "a game using the mic is not a call"
+assert call_detect.call_app(["notepad.exe", "Discord.exe"]) == "Discord"
+assert isinstance(call_detect.apps_using_microphone(), list)
+print("  call apps are recognised; games and PC2Sonos itself are not OK")
+
+# --- health: cutting out, network verdicts ---
+import health
+health._cutouts.clear()
+_q16 = webapp.config["sonos_stream_quality"]
+webapp.config["sonos_stream_quality"] = "full"
+health.note_cutout("UX", now=1000.0)
+assert health.cutting_out(now=1001.0) == [], "one cut-out is not a pattern"
+health.note_cutout("UX", now=1100.0)
+assert len(health.cutting_out(now=1101.0)) == 1, "two in ten minutes: say so"
+assert health.cutting_out(now=1100.0 + health.CUTOUT_WINDOW_S + 200) == [], "old ones are forgotten"
+webapp.config["sonos_stream_quality"] = "compressed"
+assert health.cutting_out(now=1101.0) == [], "already on Low bandwidth: nothing to offer"
+webapp.config["sonos_stream_quality"] = "full"
+_sp = [{"uid": "U1", "name": "Den", "ip": "10.0.0.9"}]
+_n = health._check_network(_sp, pinger=lambda ip: (0, 3))[0]
+assert _n["status"] == "ok" and not _n["fix"]
+_n = health._check_network(_sp, pinger=lambda ip: (25, 4))[0]
+assert _n["status"] == "warn" and _n["fix"] == "low_bandwidth", "lost messages: offer Low bandwidth"
+_n = health._check_network(_sp, pinger=lambda ip: (0, 140))[0]
+assert _n["status"] == "warn", "slow replies are a warning too"
+_n = health._check_network(_sp, pinger=lambda ip: (100, None))[0]
+assert _n["status"] == "bad"
+assert health._check_network(_sp, pinger=lambda ip: None) == [], "ping unavailable: say nothing"
+assert health._check_network([{"uid": "U2", "name": "x", "ip": ""}]) == []
+assert health.summary([{"status": "ok"}, {"status": "warn"}])["status"] == "warn"
+assert health.summary([{"status": "warn"}, {"status": "bad"}]) == {"bad": 1, "warn": 1, "status": "bad"}
+assert health.summary([])["status"] == "ok"
+webapp.config["sonos_stream_quality"] = _q16
+health._cutouts.clear()
+print("  cut-out pattern detection and connection verdicts OK")
+
+# --- dashboard pieces and the 1.6 API ---
+import extras_ui, whats_new
+try:
+    extras_ui.inject("<html><head></head><body>no markers</body></html>")
+    raise SystemExit("inject() must refuse a page without its markers")
+except ValueError:
+    pass
+for _piece in (extras_ui.STYLE, extras_ui.TOP, extras_ui.ROW, extras_ui.COL, extras_ui.END, extras_ui.TAKEBACK):
+    assert "{{" not in _piece and "{%" not in _piece and "{#" not in _piece, "the page is a template: no doubled braces"
+_xc = webapp.app.test_client()
+_page = _xc.get("/").get_data(as_text=True)
+assert "X16:" not in _page, "every marker is filled in"
+for _id in ("cutoutBanner", "healthCard", "presetList", "sourcesCard", "shortcutsCard", "welcomeModal", "wizardModal", "muteBtn"):
+    assert f'id="{_id}"' in _page, _id
+assert "Switch to Low bandwidth" in _page
+_ex = _xc.get("/api/extras").get_json()
+for _k in ("muted", "hotkeys", "pause_on_calls", "cutting_out", "wizard", "whats_new", "whats_new_items", "can_install_update"):
+    assert _k in _ex, _k
+assert _ex["can_install_update"] is False, "a source checkout can't update itself"
+assert len(_ex["whats_new_items"]) == len(whats_new.WHATS_NEW) >= 5
+_r = _xc.post("/api/extras", json={"hotkeys": {"mute": "m"}})
+assert _r.status_code == 400 and "shortcut" in _r.get_json()["error"], "an unusable shortcut is refused with a reason"
+_r = _xc.post("/api/extras", json={"pause_on_calls": True, "hotkeys": {"mute": "Ctrl+Alt+Q"}}).get_json()
+assert _r["pause_on_calls"] is True and _r["hotkeys"]["mute"] == "ctrl+alt+q" and _r["hotkeys"]["take_over"] == ""
+_xc.post("/api/extras", json={"pause_on_calls": False})
+webapp.config.update(wizard_done=False, last_seen_version="")
+assert _xc.get("/api/extras").get_json()["wizard"] is True
+assert _xc.get("/api/extras").get_json()["whats_new"] is False, "a new install gets the setup guide, not what's-new as well"
+_xc.post("/api/wizard/done")
+_ex = _xc.get("/api/extras").get_json()
+assert _ex["wizard"] is False and _ex["whats_new"] is False
+webapp.config["last_seen_version"] = "1.5"
+assert _xc.get("/api/extras").get_json()["whats_new"] is True, "an updated install is shown what's new, once"
+_xc.post("/api/whats_new/seen")
+assert _xc.get("/api/extras").get_json()["whats_new"] is False
+assert _xc.post("/api/presets", json={"name": "  "}).status_code == 400
+assert _xc.post("/api/presets/apply", json={"name": "nope"}).status_code == 404
+webapp.config["presets"] = [{"name": "Party", "speakers": {"GONE": 20}, "hotkey": ""}]
+_pl = _xc.get("/api/presets").get_json()["presets"]
+assert _pl[0]["name"] == "Party" and "off the network" in _pl[0]["speakers"][0]
+assert _xc.post("/api/presets/delete", json={"name": "PARTY"}).get_json()["ok"] and webapp.config["presets"] == []
+_h = _xc.get("/api/health?deep=0").get_json()
+assert _h["status"] in ("ok", "warn", "bad") and isinstance(_h["items"], list)
+assert _xc.post("/api/welcome_sound").get_json()["seconds"] > 1
+for _k, _v in _hk_saved.items():
+    webapp.config[_k] = _v
+print("  dashboard pieces render; settings, presets, wizard and what's-new endpoints OK")
+
+# --- the in-app updater only ever installs the real release file ---
+import updater, hashlib as _hl16, tempfile as _tf16, os as _os16
+_payload = b"MZ" + b"x" * 5000
+class _Resp:
+    def __init__(self, data): self.data = data; self.headers = {"Content-Length": str(len(data))}
+    def raise_for_status(self): pass
+    def iter_content(self, n):
+        for i in range(0, len(self.data), n): yield self.data[i:i + n]
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+_get = lambda url, **kw: _Resp(_payload)
+_dir16 = _tf16.mkdtemp(); _dest = _os16.path.join(_dir16, "Setup.exe")
+_url = updater._DOWNLOAD_PREFIX + "v9/PC2Sonos-Setup.exe"
+_seen = []
+updater.download_installer(_url, _dest, len(_payload), _hl16.sha256(_payload).hexdigest(), progress=_seen.append, get=_get)
+assert open(_dest, "rb").read() == _payload and _seen and _seen[-1] == 99
+for _args, _why in (((len(_payload) + 1, None), "wrong size"), ((len(_payload), "0" * 64), "wrong checksum")):
+    _os16.remove(_dest) if _os16.path.exists(_dest) else None
+    try:
+        updater.download_installer(_url, _dest, *_args, get=_get)
+        raise SystemExit(f"{_why} must be refused")
+    except SystemExit: raise
+    except Exception: pass
+    assert not _os16.path.exists(_dest), f"{_why}: nothing may be left behind to run"
+try:
+    updater.download_installer("https://evil.example/PC2Sonos-Setup.exe", _dest, get=_get)
+    raise SystemExit("a download from anywhere else must be refused")
+except ValueError:
+    pass
+assert updater.can_install_in_app() is False
+print("  update download is checked (source, size, checksum) before anything runs OK")
 
 print("\nALL LOGIC TESTS PASSED")
