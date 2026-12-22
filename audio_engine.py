@@ -32,7 +32,7 @@ import time
 import numpy as np
 import audio_backend as pyaudio  # pyaudiowpatch on Windows, linux_audio on Linux
 
-from config import config
+from config import config, effective_delay_ms
 
 CHUNK = 1024  # frames per buffer
 

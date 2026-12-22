@@ -13,7 +13,7 @@ import call_detect
 import sounds
 import updater
 from audio_engine import get_lan_ip
-from config import config, save_config
+from config import config, save_config, effective_delay_ms, AUTO_DELAY_MS
 from sonos_ctl import speaker_mgr
 from version import VERSION
 from whats_new import WHATS_NEW, WHATS_NEW_VERSION
@@ -181,6 +181,9 @@ def api_extras():
         "pause_on_calls": bool(config.get("pause_on_calls")),
         "in_call": call_detect.watcher.in_call if call_detect.watcher else "",
         "cutting_out": health.cutting_out(),
+        "delay_auto": bool(config.get("local_delay_auto")),
+        "delay_ms": effective_delay_ms(),
+        "delay_auto_ms": AUTO_DELAY_MS.get(config.get("sonos_stream_quality"), AUTO_DELAY_MS["full"]),
         "open_in_app_window": bool(config.get("open_in_app_window", True)),
         "can_install_update": updater.can_install_in_app(),
         "wizard": not config.get("wizard_done"),

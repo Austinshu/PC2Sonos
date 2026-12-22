@@ -2771,4 +2771,41 @@ except ValueError:
 assert updater.can_install_in_app() is False
 print("  update download is checked (source, size, checksum) before anything runs OK")
 
+# --- the PC speaker delay: automatic per quality, or the number someone set ---
+import config as _cfgmod
+from config import effective_delay_ms as _eff, AUTO_DELAY_MS as _AUTO
+assert DEFAULT_CONFIG["local_delay_auto"] is True, "new installs get the automatic delay"
+assert 80 <= _AUTO["full"] <= 200 and _AUTO["reduced"] == _AUTO["full"] and 1000 <= _AUTO["compressed"] <= 2500
+assert _eff({"local_delay_auto": True, "sonos_stream_quality": "full", "local_delay_ms": 999}) == _AUTO["full"]
+assert _eff({"local_delay_auto": True, "sonos_stream_quality": "compressed"}) == _AUTO["compressed"]
+assert _eff({"local_delay_auto": True, "sonos_stream_quality": "???"}) == _AUTO["full"]
+assert _eff({"local_delay_auto": False, "local_delay_ms": 130}) == 130
+assert _eff({"local_delay_auto": False, "local_delay_ms": "junk"}) == 0 and _eff({"local_delay_ms": -5}) == 0
+_keep = CONFIG_PATH.read_bytes()
+import json as _json16
+for _stored, _want in (({"has_launched_before": True, "local_delay_ms": 130}, False),   # their number: keep it
+                       ({"has_launched_before": True, "local_delay_ms": 0}, True),      # untouched 0: automatic
+                       ({"has_launched_before": True, "local_delay_ms": 0, "local_delay_auto": False}, False),
+                       ({}, True)):
+    CONFIG_PATH.write_text(_json16.dumps(_stored))
+    assert load_config()["local_delay_auto"] is _want, _stored
+CONFIG_PATH.write_bytes(_keep)
+_dsaved = (webapp.config.get("local_delay_ms"), webapp.config.get("local_delay_auto"), webapp.config["sonos_stream_quality"])
+webapp.config["sonos_stream_quality"] = "full"
+_dc = webapp.app.test_client()
+_r = _dc.post("/api/delay", json={"delay_ms": 150}).get_json()
+assert _r == {"ok": True, "auto": False, "delay_ms": 150}, "a number someone sets replaces automatic"
+_e = _dc.get("/api/extras").get_json()
+assert _e["delay_ms"] == 150 and _e["delay_auto"] is False and _e["delay_auto_ms"] == _AUTO["full"]
+_r = _dc.post("/api/delay", json={"auto": True}).get_json()
+assert _r["auto"] is True and _r["delay_ms"] == _AUTO["full"] and webapp.config["local_delay_ms"] == 150
+webapp.config["sonos_stream_quality"] = "compressed"
+assert _dc.get("/api/extras").get_json()["delay_ms"] == _AUTO["compressed"], "automatic follows the streaming quality"
+assert _dc.post("/api/delay", json={"delay_ms": -40}).get_json()["delay_ms"] == 0
+_pg = _dc.get("/").get_data(as_text=True)
+assert 'id="syncCard"' in _pg and "PC speakers are first" in _pg and "Sonos is first" in _pg
+webapp.config["local_delay_ms"], webapp.config["local_delay_auto"], webapp.config["sonos_stream_quality"] = _dsaved
+save_config(webapp.config)
+print("  automatic delay per quality, a set number wins, existing settings are kept OK")
+
 print("\nALL LOGIC TESTS PASSED")

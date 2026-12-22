@@ -339,7 +339,7 @@ def load_config():
 # Wi-Fi). At 0 the PC speakers lead by this much, and for uncompressed that
 # is right on the edge of an audible echo: "in sync" on one start, an echo
 # on the next.
-AUTO_DELAY_MS = {"full": 130, "reduced": 130, "compressed": 2200}
+AUTO_DELAY_MS = {"full": 130, "reduced": 130, "compressed": 1530}
 
 
 def effective_delay_ms(cfg=None):

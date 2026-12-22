@@ -125,7 +125,30 @@ ROW = """
 </div>
 """
 
+_ICON_SYNC = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+              'stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h4l2-6 4 12 2-6h4"/></svg>')
+
 COL = """
+<div class="card" id="syncCard">
+  <div class="card-header">
+    <span class="card-icon">""" + _ICON_SYNC + """</span>
+    <span class="card-title">Sync with PC speakers</span>
+    <span class="x-pill ok" id="syncPill" style="margin-left:auto;">Automatic</span>
+  </div>
+  <div class="card-desc" style="margin-bottom:8px;">Sonos plays a moment after your PC, so PC2Sonos holds your PC
+  speakers back to match. If you hear an echo, nudge it: press the button for whichever you hear <b>first</b>.</div>
+  <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+    <button onclick="xNudgeDelay(20)" title="Holds the PC speakers back 20 ms more">PC speakers are first</button>
+    <button onclick="xNudgeDelay(-20)" title="Holds the PC speakers back 20 ms less">Sonos is first</button>
+    <span style="margin-left:auto; display:flex; align-items:center; gap:6px; font-size:13px; color:#ccc;">
+      <input type="number" id="syncMs" min="0" max="5000" step="10" style="width:78px;" onchange="xSetDelay(this.value)"> ms
+    </span>
+  </div>
+  <div class="x-row" style="margin-top:6px;">
+    <span class="x-grow">Automatic<small id="syncAutoNote">Uses the usual delay for the streaming quality you've chosen.</small></span>
+    <label class="switch"><input type="checkbox" id="syncAuto" onchange="xSetDelayAuto(this.checked)"><span class="switch-track"></span></label>
+  </div>
+</div>
 <div class="card" id="shortcutsCard">
   <div class="card-header">
     <span class="card-icon">""" + _ICON_KEYS + """</span>
@@ -274,6 +297,11 @@ async function xLoadState(first){
     const mute = xEl('muteBtn');
     mute.textContent = s.muted ? 'Sonos is muted - click to unmute' : 'Mute Sonos';
     mute.className = s.muted ? 'muted' : 'btn-ghost';
+    if (document.activeElement !== xEl('syncMs')) xEl('syncMs').value = s.delay_ms;
+    xEl('syncAuto').checked = s.delay_auto;
+    xEl('syncPill').textContent = s.delay_auto ? 'Automatic' : 'Set by you';
+    xEl('syncPill').className = 'x-pill ' + (s.delay_auto ? 'ok' : 'warn');
+    xEl('syncAutoNote').textContent = 'Uses the usual delay for the streaming quality you\'ve chosen (' + s.delay_auto_ms + ' ms now).';
     xEl('xCalls').checked = s.pause_on_calls;
     xEl('xMediaKeys').checked = s.media_volume_keys;
     xEl('xHotkeys').checked = s.hotkeys_enabled;
@@ -302,6 +330,18 @@ async function xLoadState(first){
     }
   } catch (e) {}
 }
+/* ---- sync with PC speakers ---- */
+async function xSetDelay(ms){
+  ms = Math.max(0, Math.min(5000, Math.round(Number(ms) || 0)));
+  await xPost('/api/delay', {delay_ms: ms});
+  xLoadState(false);
+}
+function xNudgeDelay(step){ if (xState) xSetDelay(xState.delay_ms + step); }
+async function xSetDelayAuto(on){
+  await xPost('/api/delay', on ? {auto: true} : {delay_ms: xState ? xState.delay_ms : 0});
+  xLoadState(false);
+}
+
 async function xSet(key, value){
   const body = {}; body[key] = value;
   const d = await xPost('/api/extras', body);
