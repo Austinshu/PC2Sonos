@@ -136,23 +136,23 @@ COL = """
     <span class="x-pill ok" id="syncPill" style="margin-left:auto;">Automatic</span>
   </div>
   <div class="card-desc" style="margin-bottom:8px;">Sonos plays a moment after your PC, so PC2Sonos holds your PC
-  speakers back to match. If you hear an echo, nudge it: press the button for whichever you hear <b>first</b>.</div>
+  speakers back to match. Hear an echo? Press the button for whichever you hear <b>first</b>, until it's gone.</div>
   <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-    <button onclick="xNudgeDelay(20)" title="Holds the PC speakers back 20 ms more">PC speakers are first</button>
-    <button onclick="xNudgeDelay(-20)" title="Holds the PC speakers back 20 ms less">Sonos is first</button>
+    <button onclick="xNudgeDelay(20)" title="Holds the PC speakers back 20 ms more">I hear PC speakers first</button>
+    <button onclick="xNudgeDelay(-20)" title="Holds the PC speakers back 20 ms less">I hear Sonos first</button>
     <span style="margin-left:auto; display:flex; align-items:center; gap:6px; font-size:13px; color:#ccc;">
-      <input type="number" id="syncMs" min="0" max="5000" step="10" style="width:78px;" onchange="xSetDelay(this.value)"> ms
+      PC speaker delay <input type="number" id="syncMs" min="0" max="5000" step="10" style="width:78px;" onchange="xSetDelay(this.value)"> ms
     </span>
   </div>
   <div style="margin-top:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
     <button onclick="xMeasureSync()" id="syncMeasureBtn">Measure with microphone</button>
-    <span style="font-size:11px; color:#888; flex:1; min-width:180px; line-height:1.4;">Play music first. Takes about 20
-    seconds: it listens to your PC speakers, then to Sonos, and sets the delay. Nothing is recorded or kept. Best
-    with the microphone near where you sit.</span>
+    <span style="font-size:11px; color:#888; flex:1; min-width:180px; line-height:1.4;">Or let PC2Sonos set it. Play some
+    music, then press this: for about 20 seconds it listens through your microphone, first to your PC speakers, then
+    to Sonos (each goes quiet for a moment). Nothing is saved. Keep the microphone near where you sit.</span>
   </div>
   <div class="x-note" id="syncMeasureNote"></div>
   <div class="x-row" style="margin-top:6px;">
-    <span class="x-grow">Automatic<small id="syncAutoNote">Uses the usual delay for the streaming quality you've chosen.</small></span>
+    <span class="x-grow">Automatic<small id="syncAutoNote">Uses the usual delay for your streaming quality.</small></span>
     <label class="switch"><input type="checkbox" id="syncAuto" onchange="xSetDelayAuto(this.checked)"><span class="switch-track"></span></label>
   </div>
 </div>
@@ -308,7 +308,9 @@ async function xLoadState(first){
     xEl('syncAuto').checked = s.delay_auto;
     xEl('syncPill').textContent = s.delay_auto ? 'Automatic' : 'Set by you';
     xEl('syncPill').className = 'x-pill ' + (s.delay_auto ? 'ok' : 'warn');
-    xEl('syncAutoNote').textContent = 'Uses the usual delay for the streaming quality you\'ve chosen (' + s.delay_auto_ms + ' ms now).';
+    xEl('syncAutoNote').textContent = s.delay_auto
+      ? 'Using the usual delay for your streaming quality (' + s.delay_auto_ms + ' ms).'
+      : 'Off: using your own setting. Switch on to go back to the usual delay (' + s.delay_auto_ms + ' ms).';
     xEl('xCalls').checked = s.pause_on_calls;
     xEl('xMediaKeys').checked = s.media_volume_keys;
     xEl('xHotkeys').checked = s.hotkeys_enabled;

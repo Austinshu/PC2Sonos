@@ -2803,7 +2803,7 @@ webapp.config["sonos_stream_quality"] = "compressed"
 assert _dc.get("/api/extras").get_json()["delay_ms"] == _AUTO["compressed"], "automatic follows the streaming quality"
 assert _dc.post("/api/delay", json={"delay_ms": -40}).get_json()["delay_ms"] == 0
 _pg = _dc.get("/").get_data(as_text=True)
-assert 'id="syncCard"' in _pg and "PC speakers are first" in _pg and "Sonos is first" in _pg
+assert 'id="syncCard"' in _pg and "I hear PC speakers first" in _pg and "I hear Sonos first" in _pg
 webapp.config["local_delay_ms"], webapp.config["local_delay_auto"], webapp.config["sonos_stream_quality"] = _dsaved
 save_config(webapp.config)
 print("  automatic delay per quality, a set number wins, existing settings are kept OK")
@@ -2840,5 +2840,18 @@ assert "Measure with microphone" in _mc.get("/").get_data(as_text=True)
 import audio_engine as _ae16
 assert _ae16.hush_local is False
 print("  microphone sync measurement: finds each speaker, ignores echoes, refuses to guess OK")
+
+# --- the 1.6 dashboard script must parse: one stray quote stops ALL of it ---
+import re as _re16, shutil as _sh16, subprocess as _sp16, tempfile as _tf17, os as _os17
+_js = "\n".join(_re16.findall(r"<script>(.*?)</script>", extras_ui.END, _re16.S))
+assert _js.count("`") % 2 == 0
+if _sh16.which("node"):
+    _jsf = _os17.path.join(_tf17.mkdtemp(), "x16.js")
+    open(_jsf, "w", encoding="utf-8").write(_js)
+    _chk = _sp16.run(["node", "--check", _jsf], capture_output=True, text=True)
+    assert _chk.returncode == 0, "the dashboard script has a syntax error:\n" + _chk.stderr[:600]
+    print("  1.6 dashboard script parses OK")
+else:
+    print("  (node not installed: dashboard script syntax not checked)")
 
 print("\nALL LOGIC TESTS PASSED")
