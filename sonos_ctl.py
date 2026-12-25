@@ -57,7 +57,9 @@ RESYNC_QUIET_GAP = 1.5  # seconds of silence that count as a gap
 # silent-gap treatment.
 SLIP_CHECK_SECONDS = 20
 # Recovery. A speaker whose connection dropped out (webapp's stream loop
-# sees it stop receiving) or that went quiet twice in a row is restarted:
+# sees it stop receiving) is restarted. Its playback position alone is never
+# reason enough: that is read by asking the speaker, and older ones answer
+# slowly and unevenly. Why restart:
 # a speaker that ran dry keeps stuttering on the old connection, and a
 # fresh one plays cleanly. Wait RECOVER_SETTLE_SECONDS after the last sign
 # of trouble (restarting into a dead link achieves nothing), and at most
@@ -65,29 +67,38 @@ SLIP_CHECK_SECONDS = 20
 RECOVER_SETTLE_SECONDS = 0.6
 RECOVER_MIN_GAP_SECONDS = 12
 RECOVER_FORGET_SECONDS = 30
-HICCUP_REPEAT_SECONDS = 90
 SLIP_RESYNC_SECONDS = 0.2
 SLIP_HICCUP_SECONDS = 0.12
 SLIP_FORCE_SECONDS = 0.4
 SLIP_MAX_WAIT_SECONDS = 300
 
 
+# A position reading is only used if the tick was pinned down at least this
+# tightly. Must stay below SLIP_HICCUP_SECONDS: then no amount of slow
+# answering can look like a speaker that stopped playing.
+OFFSET_MAX_BLUR_SECONDS = 0.10
+
+
 def playback_offset(zone, timeout=1.6, poll=0.04, clock=time.monotonic, sleep=time.sleep):
     """(clock time - playback position) taken at the instant the position
     ticks over to a new second, so it is good to a few hundredths rather
     than the position's own one-second steps. It rises by exactly as long
-    as the speaker spent not playing. None if the position didn't tick."""
+    as the speaker spent not playing. None if the position didn't tick, or
+    if the speaker answered too slowly to say when it did."""
     last = None
+    last_asked = None
     deadline = clock() + timeout
     while clock() < deadline:
+        asked = clock()
         info = zone.avTransport.GetPositionInfo([("InstanceID", 0)])
         now = clock()
         rt = _reltime_to_seconds(info.get("RelTime", ""))
         if rt is None:
             return None
         if last is not None and rt != last:
-            return now - rt
-        last = rt
+            # it ticked somewhere between asking last time and hearing now
+            return now - rt if now - last_asked <= OFFSET_MAX_BLUR_SECONDS else None
+        last, last_asked = rt, asked
         sleep(poll)
     return None
 
@@ -346,7 +357,6 @@ class SpeakerManager:
         self._slip_checked = {}   # uid -> monotonic time of the last reading
         self._stalled = {}        # uid -> (monotonic time of the last sign of trouble, why)
         self._last_recovery = {}  # uid -> monotonic time its stream was last restarted to recover
-        self._last_hiccup = {}    # uid -> monotonic time it last went quiet
         self.recoveries = 0
         # see check_soon()
         self.wake = threading.Event()
@@ -883,13 +893,6 @@ class SpeakerManager:
             health.note_cutout(uid)
             print(f"[sonos] {zone.player_name} went quiet for about {hiccup * 1000:.0f}ms "
                   f"(its connection hiccuped); it is now {tracker.slip * 1000:.0f}ms behind")
-            if now - self._last_hiccup.get(uid, -1e9) <= HICCUP_REPEAT_SECONDS:
-                self.note_stall(uid, "it keeps going quiet")
-            else:
-                # look again soon: once is a blip, twice is a speaker that
-                # is stuttering and needs its stream restarted
-                self._slip_checked[uid] = now - SLIP_CHECK_SECONDS + 6
-            self._last_hiccup[uid] = now
         why = tracker.wants_resync(now, quiet_for)
         if why:
             print(f"[sonos] {zone.player_name} is {tracker.slip * 1000:.0f}ms behind; reconnecting "
@@ -898,7 +901,7 @@ class SpeakerManager:
             self.start_stream(uid, zone, base_url)
 
     def note_stall(self, uid, why):
-        """webapp/_check_slip: `uid`'s speaker just showed a sign of having
+        """webapp: `uid`'s speaker just showed a sign of having
         run dry. The watchdog restarts its stream once things settle."""
         first = uid not in self._stalled
         self._stalled[uid] = (time.monotonic(), why)

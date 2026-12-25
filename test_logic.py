@@ -2542,6 +2542,37 @@ class _DeadZone:
     def __init__(self): self.avTransport = self
     def GetPositionInfo(self, _a): return {"RelTime": "NOT_IMPLEMENTED"}
 assert sonos_ctl.playback_offset(_DeadZone()) is None
+assert sonos_ctl.OFFSET_MAX_BLUR_SECONDS < sonos_ctl.SLIP_HICCUP_SECONDS
+import random as _rnd16
+class _SlowZone:
+    """Plays without a break; only its answers are slow and uneven (issue #9)."""
+    def __init__(self, lo, hi): self.now, self.lo, self.hi, self.avTransport = 0.0, lo, hi, self
+    def GetPositionInfo(self, _a):
+        d = _rnd16.uniform(self.lo, self.hi); self.now += d / 2; t = int(self.now); self.now += d / 2
+        return {"RelTime": "%d:%02d:%02d" % (t // 3600, t // 60 % 60, t % 60)}
+_rnd16.seed(3)
+for _lo16, _hi16, _reads in ((0.005, 0.02, True), (0.02, 0.15, False), (0.05, 0.3, False), (0.05, 0.5, False)):
+    _z = _SlowZone(_lo16, _hi16); _tr = sonos_ctl.SlipTracker(); _got16 = 0
+    def _zs(sec): _z.now += sec
+    for _ in range(2000):
+        _z.now += 20
+        _o = sonos_ctl.playback_offset(_z, clock=lambda: _z.now, sleep=_zs)
+        _got16 += _o is not None
+        assert not _tr.feed(_o, _z.now), "a healthy speaker that answers slowly never counts as gone quiet"
+        assert not _tr.wants_resync(_z.now, 0)
+    assert _got16 > 200 or not _reads, "a speaker that answers normally is still measured"
+_hz = _TickZone(started=100.0)
+_hm = sonos_ctl.SpeakerManager(); _hm.check_soon = lambda: None
+class _HP: player_name = "Bar"
+_po = sonos_ctl.playback_offset
+try:
+    for _v in (10.0, 10.3, 10.6): 
+        sonos_ctl.playback_offset = lambda _t, _v=_v: _v
+        _hm._check_slip("H", _HP(), None, "http://h", 0)
+finally:
+    sonos_ctl.playback_offset = _po
+import health as _hh; _hh._cutouts.clear()
+assert "H" not in _hm._stalled, "position readings alone never trigger a recovery restart"
 print("  playback position is read to a few hundredths of a second OK")
 
 _st = sonos_ctl.SlipTracker()
@@ -2875,7 +2906,18 @@ _vf = _vc.get("/api/visuals").get_json()
 assert len(_vf["bands"]) == _vz.BANDS and _vf["lag_ms"] >= 165, "frames say how much later the room hears them"
 _vp = _vc.get("/").get_data(as_text=True)
 assert 'id="astral"' in _vp and "Astral screen" in _vp
-assert DEFAULT_CONFIG["astral_screen"] is True
+assert DEFAULT_CONFIG["astral_screen"] is False, "it costs graphics power: opt in"
+_akeep = CONFIG_PATH.read_bytes()
+for _stored, _want in (({"astral_screen": True}, False),                                # 1.6.0's default, never chosen
+                       ({"astral_screen": True, "astral_hide_after_s": 15}, True),      # someone using it
+                       ({"astral_screen": True, "astral_opt_in": True}, True),          # switched on since
+                       ({"astral_screen": False}, False), ({}, False)):
+    CONFIG_PATH.write_text(_json16.dumps(_stored))
+    assert load_config()["astral_screen"] is _want, _stored
+CONFIG_PATH.write_bytes(_akeep)
+_acode = _re16.sub(r"/\*.*?\*/", "", astral_ui.ASTRAL, flags=_re16.S)
+assert "shadowBlur" not in _acode and "backdrop-filter" not in _acode, "no per-frame blurs (issue #9)"
+assert "FRAME_MS" in _acode
 assert _vc.post("/api/extras", json={"astral_screen": False}).get_json()["astral_screen"] is False
 assert _vc.post("/api/extras", json={"astral_screen": True}).get_json()["astral_screen"] is True
 assert DEFAULT_CONFIG["astral_hide_after_s"] == 0, "the controls never hide unless someone asks"

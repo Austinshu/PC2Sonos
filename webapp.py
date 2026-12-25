@@ -2856,19 +2856,24 @@ def stream_wav(uid, fmt="wav"):
         debug_stats = bool(os.environ.get("PC2SONOS_STREAM_DEBUG") or config.get("stream_debug"))
         # Recovery: notice the speaker's connection dropping out (see
         # net_priority.StallWatch) and have its stream restarted once data
-        # flows again. Uncompressed only knows its byte rate up front; the
-        # compressed formats rely on outright stalls and slow writes.
+        # flows again. Only for uncompressed: the compressed formats go by how
+        # long the audio stood still (dry_after).
         import net_priority
         from_speaker = request_addr not in ("127.0.0.1", "::1")
         stall_watch = net_priority.StallWatch(
             out_rate * (1 if mono else channels) * sample_width if fmt == "wav" else 0)
         stall_looked = 0.0
+        # How long the audio may stand still before the speaker must have run
+        # dry. Uncompressed it holds a fraction of a second; the compressed
+        # formats leave it a second and a half, so a pause it rode out in
+        # silence is no reason to restart it.
+        dry_after = 0.4 if fmt == "wav" else 2.0
         last_sent = 0.0
         held = []
         try:
             while True:
                 asked = time.monotonic()
-                if from_speaker and asked - stall_looked >= 0.2:
+                if fmt == "wav" and from_speaker and asked - stall_looked >= 0.2:
                     stall_looked = asked
                     why = stall_watch.feed(net_priority.tcp_info(speaker_sock))
                     if why:
@@ -2948,7 +2953,7 @@ def stream_wav(uid, fmt="wav"):
                         while time.monotonic() < _debug_stall_until[0]:
                             time.sleep(0.01)      # /api/debug/stall: pretend this PC froze
                 handed_over = time.monotonic()
-                if (from_speaker and last_sent and handed_over - last_sent >= 0.4
+                if (from_speaker and last_sent and handed_over - last_sent >= dry_after
                         and not _debug_stall_mode["norecover"]):
                     # nothing went to the speaker for this long (this PC
                     # froze, or the link did): it has run dry either way
@@ -2959,7 +2964,7 @@ def stream_wav(uid, fmt="wav"):
                 # speaker's socket: a long time means the speaker wasn't reading
                 wrote = time.monotonic() - handed_over
                 slowest_write = max(slowest_write, wrote)
-                if wrote >= 0.35 and from_speaker:
+                if wrote >= dry_after and from_speaker:
                     speaker_mgr.note_stall(uid, f"it didn't take any audio for {wrote * 1000:.0f}ms")
         finally:
             broadcaster.unsubscribe(sid)
@@ -2979,4 +2984,8 @@ def run_web(host="0.0.0.0", port=None):
               f"single line in: {PASSWORD_PATH}")
     else:
         print("[web] dashboard is password-protected")
+    # the astral screen asks 15 times a second: not worth a log line each
+    import logging
+    logging.getLogger("werkzeug").addFilter(
+        lambda record: "GET /api/visuals" not in record.getMessage())
     app.run(host=host, port=port, threaded=True, use_reloader=False)

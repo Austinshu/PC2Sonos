@@ -187,7 +187,7 @@ def api_extras():
         "pause_on_calls": bool(config.get("pause_on_calls")),
         "in_call": call_detect.watcher.in_call if call_detect.watcher else "",
         "cutting_out": health.cutting_out(),
-        "astral_screen": bool(config.get("astral_screen", True)),
+        "astral_screen": bool(config.get("astral_screen")),
         "astral_hide_after_s": int(config.get("astral_hide_after_s") or 0),
         "delay_auto": bool(config.get("local_delay_auto")),
         "delay_ms": effective_delay_ms(),

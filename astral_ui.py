@@ -13,8 +13,7 @@ ASTRAL = """
   #astral { position:fixed; left:0; top:0; width:100vw; height:100vh; z-index:-1; display:none; }
   body.astral-on { background:#05030f; }
   body.astral-on #astral { display:block; }
-  body.astral-on .card { background:rgba(20,17,34,0.76); border-color:rgba(170,150,255,0.20);
-                         -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px); }
+  body.astral-on .card { background:rgba(20,17,34,0.86); border-color:rgba(170,150,255,0.20); }
   body.astral-on .stat-tile { background:rgba(20,17,34,0.6); }
   body.astral-view > *:not(#astral):not(#astralBar):not(#astralHint) { opacity:0; pointer-events:none; }
   body > * { transition:opacity .5s; }
@@ -56,6 +55,12 @@ ASTRAL = """
   var N = 16, queue = [], target = { level: 0, bands: [] }, bands = [], level = 0;
   var bass = 0, mid = 0, tre = 0, beat = 0, bassAvg = 0.2, lagMs = 300;
   var last = performance.now(), T = 0, scroll = 0, hue = 0, ripples = [], stars = [], isles = [];
+  /* It sits behind a dashboard on any computer, so it has to stay cheap: at
+     most 30 frames a second, a canvas no wider than MAX_W (the browser
+     stretches it), and glows drawn as soft discs. No shadowBlur and no
+     backdrop-filter: both are blurs redone every frame, and together they
+     kept a laptop's graphics chip and fan busy (issue #9). */
+  var FRAME_MS = 1000 / 30, MAX_W = 1280, shade = null;
   var i;
   for (i = 0; i < N; i++) { bands.push(0); target.bands.push(0); }
   for (i = 0; i < 240; i++) stars.push({ a: Math.random() * 6.283, r: Math.random(), tw: Math.random() * 6.283, s: 0.4 + Math.random() });
@@ -63,9 +68,16 @@ ASTRAL = """
 
   function hsla(h, s, l, a) { return 'hsla(' + (h % 360) + ',' + s + '%,' + l + '%,' + a + ')'; }
   function resize() {
-    var d = Math.min(1.5, window.devicePixelRatio || 1);
+    var d = Math.min(1, MAX_W / Math.max(1, window.innerWidth));
     W = cv.width = Math.max(2, Math.floor(window.innerWidth * d));
     H = cv.height = Math.max(2, Math.floor(window.innerHeight * d));
+    shade = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+    shade.addColorStop(0, 'rgba(0,0,0,0)'); shade.addColorStop(1, 'rgba(0,0,0,0.55)');
+  }
+  function glow(x, y, r, h, a) {
+    var g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, hsla(h, 100, 70, a)); g.addColorStop(0.4, hsla(h, 100, 65, a * 0.35)); g.addColorStop(1, hsla(h, 100, 60, 0));
+    ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
   }
   function avg(a, b) { var s = 0; for (var k = a; k < b; k++) s += bands[k]; return s / (b - a); }
 
@@ -186,10 +198,10 @@ ASTRAL = """
       ctx.strokeStyle = hsla(190 + hue, 90, 72, 0.25 + b * 0.6); ctx.lineWidth = 1.3; ctx.stroke();
       /* a crystal on top, lit by its own band */
       ctx.globalCompositeOperation = 'lighter';
+      glow(x, y - w * 0.4, w * (0.45 + b * 0.8), 175 + k * 40 + hue, 0.15 + b * 0.45);
       ctx.fillStyle = hsla(175 + k * 40 + hue, 95, 70, 0.35 + b * 0.65);
-      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 8 + b * 30;
       ctx.beginPath(); ctx.moveTo(x, y - w * 0.22 - w * (0.35 + b * 0.5)); ctx.lineTo(x + w * 0.12, y - w * 0.2); ctx.lineTo(x - w * 0.12, y - w * 0.2); ctx.closePath(); ctx.fill();
-      ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'source-over';
+      ctx.globalCompositeOperation = 'source-over';
     }
   }
   function being(cx, y0) {
@@ -217,7 +229,8 @@ ASTRAL = """
       ctx.beginPath(); ctx.ellipse(cx, hy + s * (k - 1) * 0.30, s * (0.80 + k * 0.16 + beat * 0.10), s * (0.10 + k * 0.03), Math.sin(T * 0.2 + k) * 0.10, 0, 6.283); ctx.stroke();
     }
     /* the figure, seated: light, not flesh */
-    ctx.shadowColor = hsla(265 + hue, 100, 75, 1); ctx.shadowBlur = 18 + level * 40 + beat * 25;
+    glow(cx, by - s * 0.34, s * (0.55 + level * 0.15 + beat * 0.08), 265 + hue, 0.35 + level * 0.3);
+    glow(cx, by - s * 0.71, s * (0.24 + level * 0.08 + beat * 0.05), 255 + hue, 0.35 + level * 0.3);
     var body = ctx.createLinearGradient(0, by - s * 0.85, 0, by);
     body.addColorStop(0, hsla(205 + hue, 100, 92, 0.95));
     body.addColorStop(0.55, hsla(255 + hue, 95, 76, 0.75));
@@ -236,7 +249,6 @@ ASTRAL = """
       ctx.quadraticCurveTo(cx + k * s * 0.37, by - s * 0.30, cx + k * s * 0.29, by - s * 0.11); ctx.stroke();
     }
     ctx.beginPath(); ctx.arc(cx, by - s * 0.71, s * 0.105, 0, 6.283); ctx.fill();                            /* head */
-    ctx.shadowBlur = 0;
     /* headphones: a band over the head and two cups that thump with the bass */
     var hx = cx, hd = by - s * 0.71, thump = 1 + bass * 0.10 + beat * 0.16;
     ctx.globalCompositeOperation = 'source-over';
@@ -247,11 +259,10 @@ ASTRAL = """
     ctx.beginPath(); ctx.arc(hx, hd, s * 0.146, 3.1416 * 1.08, 3.1416 * 1.92); ctx.stroke();
     for (k = -1; k <= 1; k += 2) {
       var ex = hx + k * s * 0.124, ey = hd + s * 0.012;
+      glow(ex, ey, s * (0.09 + bass * 0.06 + beat * 0.04), 185 + hue, 0.25 + bass * 0.5);
       ctx.fillStyle = hsla(255 + hue, 45, 9, 0.97);
       ctx.strokeStyle = hsla(185 + hue, 95, 72, 0.7 + bass * 0.3); ctx.lineWidth = s * 0.008;
-      ctx.shadowColor = hsla(185 + hue, 100, 70, 1); ctx.shadowBlur = 4 + bass * 22 + beat * 14;
       ctx.beginPath(); ctx.ellipse(ex, ey, s * 0.036 * thump, s * 0.058 * thump, 0, 0, 6.283); ctx.fill(); ctx.stroke();
-      ctx.shadowBlur = 0;
       /* the speaker inside each cup */
       ctx.fillStyle = hsla(185 + hue, 95, 70, 0.35 + bass * 0.65);
       ctx.beginPath(); ctx.ellipse(ex, ey, s * 0.014 * thump, s * 0.026 * thump, 0, 0, 6.283); ctx.fill();
@@ -271,20 +282,17 @@ ASTRAL = """
     /* seven lights up the spine, low notes at the base */
     for (k = 0; k < 7; k++) {
       var cb = bands[Math.min(N - 1, k * 2 + 1)];
+      glow(cx, by - s * (0.13 + k * 0.105), s * (0.03 + cb * 0.05), k * 45, 0.2 + cb * 0.5);
       ctx.fillStyle = hsla(k * 45, 100, 62, 0.45 + cb * 0.55);
-      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 6 + cb * 26;
       ctx.beginPath(); ctx.arc(cx, by - s * (0.13 + k * 0.105), s * 0.016 * (0.7 + cb * 1.7), 0, 6.283); ctx.fill();
     }
-    ctx.shadowBlur = 0; ctx.globalCompositeOperation = 'source-over';
+    ctx.globalCompositeOperation = 'source-over';
   }
-  function vignette() {
-    var g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
-    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.55)');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  }
+  function vignette() { ctx.fillStyle = shade; ctx.fillRect(0, 0, W, H); }
   function frame(now) {
     if (!on) return;
     raf = requestAnimationFrame(frame);
+    if (now - last < FRAME_MS - 4) return;      /* a faster screen: skip this one */
     var dt = Math.min(0.1, (now - last) / 1000); last = now; T += dt;
     listen(now, dt);
     hue = (hue + dt * (1.5 + level * 6)) % 360;
@@ -325,7 +333,7 @@ ASTRAL = """
   function start() {
     if (on) return;
     on = true; document.body.classList.add('astral-on'); resize(); last = performance.now();
-    timer = setInterval(poll, 50); raf = requestAnimationFrame(frame); label();
+    timer = setInterval(poll, 66); raf = requestAnimationFrame(frame); label();
   }
   function stop() {
     on = false; document.body.classList.remove('astral-on', 'astral-view');

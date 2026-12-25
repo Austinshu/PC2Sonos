@@ -123,7 +123,9 @@ DEFAULT_CONFIG = {
     # Open the dashboard in its own window instead of a browser tab.
     "open_in_app_window": True,
     # the moving astral scene behind the dashboard, driven by the music
-    "astral_screen": True,
+    # (off unless someone switches it on: it costs graphics power)
+    "astral_screen": False,
+    "astral_opt_in": True,   # marks a config from after it became opt-in
     # hide the dashboard's controls after this many seconds untouched, so
     # only the scene shows (0 = never)
     "astral_hide_after_s": 0,
@@ -324,6 +326,10 @@ def load_config():
             # setup when they update to the version that introduced it
             if "wizard_done" not in cfg and cfg.get("has_launched_before"):
                 merged["wizard_done"] = True
+            # 1.6.0 switched the astral screen on for everyone and saved that.
+            # Keep it only for someone who shows signs of using it.
+            if "astral_opt_in" not in cfg:
+                merged["astral_screen"] = bool(cfg.get("astral_screen") and cfg.get("astral_hide_after_s"))
             # a delay someone set (or calibrated) before this existed is
             # theirs to keep; only an untouched 0 becomes automatic
             if "local_delay_auto" not in cfg and cfg.get("has_launched_before"):
