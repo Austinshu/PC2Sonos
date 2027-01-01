@@ -301,6 +301,9 @@ let xState = null;
 async function xLoadState(first){
   try {
     const s = await (await fetch('/api/extras')).json();
+    // The app was updated under this open page: load the new one, or the
+    // "update available / installing" card stays up for good.
+    if (xState && s.version !== xState.version) { location.reload(); return; }
     xState = s;
     const mute = xEl('muteBtn');
     mute.textContent = s.muted ? 'Sonos is muted - click to unmute' : 'Mute Sonos';

@@ -7,9 +7,17 @@ header generation, and the Flask dashboard/API routes.
 
 import os
 import sys
+import tempfile
 import types
 import threading
 import time
+
+# A data folder of the tests' own, set before config is imported. They write
+# settings and a dashboard password: in the real folder, a PC2Sonos running on
+# this PC picked both up (its browser asked for a login mid-run).
+_TEST_DATA = tempfile.mkdtemp(prefix="pc2sonos-test-")
+for _var in ("ProgramData", "XDG_CONFIG_HOME", "LOCALAPPDATA", "USERPROFILE", "HOME"):
+    os.environ[_var] = _TEST_DATA
 
 # ---- stub pyaudiowpatch before anything imports it ----
 fake_pyaudio = types.ModuleType("pyaudiowpatch")
@@ -71,20 +79,9 @@ sys.modules["pyaudiowpatch"] = fake_pyaudio
 from config import DEFAULT_CONFIG, CONFIG_PATH, load_config, save_config, config  # noqa: E402
 import audio_engine  # noqa: E402
 
-# This harness writes to the real config.json (the round-trip test below,
-# and every POST route that calls save_config). On a dev box that's the
-# live PC2Sonos config -- snapshot it now and put it back on exit no
-# matter how the run ends.
-import atexit  # noqa: E402
-_ORIG_CONFIG_BYTES = CONFIG_PATH.read_bytes() if CONFIG_PATH.exists() else None
-
-
-@atexit.register
-def _restore_real_config():
-    if _ORIG_CONFIG_BYTES is None:
-        CONFIG_PATH.unlink(missing_ok=True)
-    else:
-        CONFIG_PATH.write_bytes(_ORIG_CONFIG_BYTES)
+# never the real folder: everything below writes here
+assert str(CONFIG_PATH).startswith(_TEST_DATA), f"tests would write to {CONFIG_PATH}"
+CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 # This harness drives the Windows path; on Linux the default capture device is
 # named differently (see test_linux.py for that side).
@@ -2927,5 +2924,61 @@ assert _vc.post("/api/extras", json={"astral_hide_after_s": -5}).get_json()["ast
 assert "Hide controls: never" in _vp
 assert 'id="astralShow"' in _vp and "Show controls" in _vp, "there is always a button to bring the controls back"
 print("  astral screen: bands follow the music, silence is still, it can be switched off OK")
+
+# --- the default output plays by itself: no second copy; lookup never blocks ---
+import threading as _th17, time as _t17
+import windows_audio as _wa17
+_wa_keep, _plat_keep = _wa17.current_default_playback_name, sys.platform
+sys.platform = "win32"
+for _name, _want in (("Speakers (Realtek)", "Speakers (Realtek)"), ("CABLE Input (VB)", None), ("", None)):
+    _wa17.current_default_playback_name = lambda _n=_name: _n
+    assert audio_engine._speaker_playing_by_itself() == _want, _name
+_wa17.current_default_playback_name = lambda: "Speakers (Realtek)"
+_done17 = _th17.Event()
+_w17 = _th17.Thread(target=audio_engine._watch_default_output, args=(_done17,))
+_w17.start(); _t17.sleep(0.2)
+assert audio_engine._plays_by_itself == "Speakers (Realtek)"
+_done17.set(); _w17.join(2)
+assert not _w17.is_alive() and audio_engine._plays_by_itself is None
+_wa17.current_default_playback_name, sys.platform = _wa_keep, _plat_keep
+print("  a speaker Windows already plays gets no delayed copy OK")
+
+# --- a speaker with a new address replaces the old entry, a silent one doesn't ---
+import sonos_ctl as _sc17
+class _Z17:
+    is_visible, group = True, None
+    def __init__(self, ip, name): self.uid, self.ip_address, self._n = "RINCON_MOVED", ip, name
+    @property
+    def player_name(self):
+        if self._n is None: raise OSError("unreachable")
+        return self._n
+_mgr = _sc17.speaker_mgr
+_keep17 = (dict(_mgr.speakers), _mgr._discover_zones, dict(config["speakers"]), set(_mgr._known_ips))
+for _ip, _nm, _want in (("10.0.0.1", "Den", "10.0.0.1"), ("10.0.0.2", "Den", "10.0.0.2"), ("10.0.0.3", None, "10.0.0.2")):
+    _mgr._discover_zones = lambda _z=_Z17(_ip, _nm): {_z}
+    assert _mgr.rediscover()
+    assert _mgr.speakers["RINCON_MOVED"].ip_address == _want, (_ip, _want)
+_mgr.speakers.clear(); _mgr.speakers.update(_keep17[0]); _mgr._discover_zones = _keep17[1]
+config["speakers"] = _keep17[2]; _mgr._known_ips = _keep17[3]
+print("  a speaker that changed address is followed OK")
+
+# --- every tray menu item builds and clicks, speakers and presets included ---
+import pystray as _ps17, tray_icon as _ti17, extras as _ex17
+_calls17 = []
+_keep17 = (_mgr.list, _mgr.set_enabled, _ex17.apply_preset, config.get("presets"))
+_mgr.list = lambda: [{"uid": "u1", "name": "Den", "enabled": True}]
+_mgr.set_enabled = lambda uid, on, url: _calls17.append((uid, on))
+_ex17.apply_preset = lambda name: _calls17.append(name)
+config["presets"] = [{"name": "Party"}]
+_menu17 = _ti17._menu(config, lambda: None)
+_subs = {i.text: list(i.submenu) for i in _menu17 if i.submenu}
+for _items in _subs.values():
+    for _i in _items:
+        if _i.text in ("Den", "Party"):
+            _i(None)
+_t17.sleep(0.3)
+assert ("u1", False) in _calls17 and "Party" in _calls17, (_subs.keys(), _calls17)
+_mgr.list, _mgr.set_enabled, _ex17.apply_preset, config["presets"] = _keep17
+print("  tray speaker and preset items build and click OK")
 
 print("\nALL LOGIC TESTS PASSED")

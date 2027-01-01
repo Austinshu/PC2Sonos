@@ -42,20 +42,25 @@ def _menu(config, quit_app):
         import threading
         threading.Thread(target=fn, args=args, daemon=True).start()
 
+    # pystray refuses an action taking more than (icon, item), default
+    # arguments included, so each item's data comes from a factory instead
+    def toggler(s):
+        return lambda icon, item: in_background(
+            speaker_mgr.set_enabled, s["uid"], not s["enabled"], base_url())
+
+    def preset_user(name):
+        return lambda icon, item: in_background(extras.apply_preset, name)
+
     def speaker_items():
         items = []
         for s in speaker_mgr.list():
-            def toggle(icon, item, s=s):
-                in_background(speaker_mgr.set_enabled, s["uid"], not s["enabled"], base_url())
-            items.append(pystray.MenuItem(s["name"], toggle, checked=lambda item, s=s: s["enabled"]))
+            items.append(pystray.MenuItem(s["name"], toggler(s), checked=lambda item, s=s: s["enabled"]))
         return items or [pystray.MenuItem("Searching for speakers...", None, enabled=False)]
 
     def preset_items():
         items = []
         for p in config.get("presets") or []:
-            def use(icon, item, name=p["name"]):
-                in_background(extras.apply_preset, name)
-            items.append(pystray.MenuItem(p["name"], use))
+            items.append(pystray.MenuItem(p["name"], preset_user(p["name"])))
         return items or [pystray.MenuItem("None saved yet (make one in the dashboard)", None, enabled=False)]
 
     def volume(step):

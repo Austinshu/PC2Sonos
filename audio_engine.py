@@ -879,6 +879,34 @@ def _silent_loopback_check(loopback_name):
     return _SilentLoopbackCheck(meter)
 
 
+# While all programs are captured directly, the Windows default output can be
+# a real speaker, which then already plays everything itself: our delayed copy
+# on it would be an echo. Its name while that is so, else None.
+_plays_by_itself = None
+
+
+def _speaker_playing_by_itself():
+    if sys.platform != "win32":
+        return None
+    try:
+        from windows_audio import current_default_playback_name
+        name = current_default_playback_name()
+    except Exception:
+        return None
+    return name if name and "cable in" not in name.lower() else None
+
+
+def _watch_default_output(done):
+    """Keeps _plays_by_itself current until `done` is set. On its own thread:
+    asking Windows takes a few hundred ms, far too long for the loop that
+    feeds the speakers."""
+    global _plays_by_itself
+    while not done.is_set():
+        _plays_by_itself = _speaker_playing_by_itself()
+        done.wait(3.0)
+    _plays_by_itself = None
+
+
 def _read_loop_everything_else(stop_event):
     """Whole-system sound without the cable: Windows' process loopback asked
     for every program's audio except our own (so the delayed copy we play on
@@ -910,6 +938,8 @@ def _read_loop_everything_else(stop_event):
     _set_capture_status("process", "all programs (process loopback)",
                         _APP_CAPTURE_RATE, _APP_CAPTURE_CHANNELS,
                         "Windows returned silence from the cable")
+    watch_done = threading.Event()
+    threading.Thread(target=_watch_default_output, args=(watch_done,), daemon=True).start()
     try:
         next_tick = time.monotonic()
         while not stop_event.is_set() and thread.is_alive():
@@ -921,6 +951,7 @@ def _read_loop_everything_else(stop_event):
             elif delay < -0.5:
                 next_tick = time.monotonic()  # we were suspended: don't replay the gap
     finally:
+        watch_done.set()
         src.stop_event.set()
         thread.join(timeout=1.0)
         _set_capture_status()
@@ -1691,6 +1722,8 @@ def _render_session(stop_event, device_substr):
                 config.get("local_device_volumes", {}).get(info["name"], 1.0)
             if hush_local:
                 volume = 0.0     # sync_measure is listening to Sonos alone
+            if info["name"] == _plays_by_itself:
+                volume = 0.0     # a second copy here would be an echo
             boost = max(1.0, config.get("local_render_gain", 1.0))
             bass_db = config.get("local_eq_bass_db", 0.0)
             mid_db = config.get("local_eq_mid_db", 0.0)

@@ -158,7 +158,7 @@ def _check_speakers():
         out.append(_item("dropouts", "warn",
                          ", ".join(s["name"] for s in dropping) + " keeps dropping out",
                          "Low bandwidth sends a sixth of the data, which a busy Wi-Fi "
-                         "network copes with far better.",
+                         "network copes with far better, but sound then arrives about 1.5 seconds late.",
                          "low_bandwidth", "Switch to Low bandwidth"))
     return out, on
 
@@ -212,7 +212,8 @@ def _check_network(speakers, pinger=ping):
                 if config.get("sonos_stream_quality") != "compressed" else ("", "")
             out.append(_item(cid, "warn", f"Weak connection to {s['name']}",
                              detail + ". Sound may cut out. Moving the speaker or the router "
-                             "closer, or wiring the speaker, fixes this at the source.", *fix))
+                             "closer, or wiring the speaker, fixes this at the source."
+                             + (" Low bandwidth adds about 1.5 seconds of delay." if fix[0] else ""), *fix))
         else:
             out.append(_item(cid, "ok", f"Good connection to {s['name']}",
                              f"{avg} ms, nothing lost" if avg is not None else "Nothing lost"))

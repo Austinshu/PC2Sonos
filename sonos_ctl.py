@@ -595,7 +595,14 @@ class SpeakerManager:
                     if groups is not None:
                         self.groups[uid] = groups
                     config["last_known_speaker_ips"] = sorted(self._known_ips)
-                    if uid not in self.speakers:
+                    known = self.speakers.get(uid)
+                    # The router gave the speaker a new address: talk to it
+                    # there. Only on an answer from the new one (name), so a
+                    # stale entry can't take a working speaker's place.
+                    if known is not None and name and ip and ip != getattr(known, "ip_address", ip):
+                        print(f"[sonos] {name} moved from {known.ip_address} to {ip}")
+                        self.speakers[uid] = zone
+                    if known is None:
                         self.speakers[uid] = zone
                         if uid not in config["speakers"]:
                             # deliberately NOT reading the speaker's current
@@ -736,14 +743,14 @@ class SpeakerManager:
             try:
                 group = _effective_zone(zone).uid
             except Exception as e:
-                print(f"[sonos] couldn't reach {getattr(zone, 'player_name', uid)}: {e}")
+                print(f"[sonos] couldn't reach {self.names.get(uid, uid)}: {e}")
                 continue
             self._other_source.pop(uid, None)
             if group in done:
                 continue  # grouped speakers share one stream: start it once
             done.add(group)
             if self.start_stream(uid, zone, base_url):
-                names.append(zone.player_name)
+                names.append(self.names.get(uid, uid))
         return names
 
     def set_muted(self, muted):
@@ -817,10 +824,12 @@ class SpeakerManager:
             url = stream_url(base_url, uid)
             _effective_zone(zone).play_uri(url, meta=_track_metadata(_current_track_title()))
             self.streams[uid] = True
-            print(f"[sonos] streaming to {zone.player_name}")
+            print(f"[sonos] streaming to {self.names.get(uid, uid)}")
             return True
         except Exception as e:
-            print(f"[sonos] failed to start stream on {zone.player_name}: {e}")
+            # never ask the speaker for its name here: if it is unreachable
+            # that raises again, and the dashboard's button gets a 500
+            print(f"[sonos] failed to start stream on {self.names.get(uid, uid)}: {e}")
             return False
 
     def stop_all(self):
