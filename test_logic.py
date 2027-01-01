@@ -2963,22 +2963,24 @@ config["speakers"] = _keep17[2]; _mgr._known_ips = _keep17[3]
 print("  a speaker that changed address is followed OK")
 
 # --- every tray menu item builds and clicks, speakers and presets included ---
-import pystray as _ps17, tray_icon as _ti17, extras as _ex17
-_calls17 = []
-_keep17 = (_mgr.list, _mgr.set_enabled, _ex17.apply_preset, config.get("presets"))
-_mgr.list = lambda: [{"uid": "u1", "name": "Den", "enabled": True}]
-_mgr.set_enabled = lambda uid, on, url: _calls17.append((uid, on))
-_ex17.apply_preset = lambda name: _calls17.append(name)
-config["presets"] = [{"name": "Party"}]
-_menu17 = _ti17._menu(config, lambda: None)
-_subs = {i.text: list(i.submenu) for i in _menu17 if i.submenu}
-for _items in _subs.values():
-    for _i in _items:
-        if _i.text in ("Den", "Party"):
-            _i(None)
-_t17.sleep(0.3)
-assert ("u1", False) in _calls17 and "Party" in _calls17, (_subs.keys(), _calls17)
-_mgr.list, _mgr.set_enabled, _ex17.apply_preset, config["presets"] = _keep17
-print("  tray speaker and preset items build and click OK")
+# Windows only: on Linux pystray needs a display just to be imported
+if sys.platform == "win32":
+    import pystray as _ps17, tray_icon as _ti17, extras as _ex17
+    _calls17 = []
+    _keep17 = (_mgr.list, _mgr.set_enabled, _ex17.apply_preset, config.get("presets"))
+    _mgr.list = lambda: [{"uid": "u1", "name": "Den", "enabled": True}]
+    _mgr.set_enabled = lambda uid, on, url: _calls17.append((uid, on))
+    _ex17.apply_preset = lambda name: _calls17.append(name)
+    config["presets"] = [{"name": "Party"}]
+    _menu17 = _ti17._menu(config, lambda: None)
+    _subs = {i.text: list(i.submenu) for i in _menu17 if i.submenu}
+    for _items in _subs.values():
+        for _i in _items:
+            if _i.text in ("Den", "Party"):
+                _i(None)
+    _t17.sleep(0.3)
+    assert ("u1", False) in _calls17 and "Party" in _calls17, (_subs.keys(), _calls17)
+    _mgr.list, _mgr.set_enabled, _ex17.apply_preset, config["presets"] = _keep17
+    print("  tray speaker and preset items build and click OK")
 
 print("\nALL LOGIC TESTS PASSED")
