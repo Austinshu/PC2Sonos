@@ -2803,7 +2803,7 @@ print("  update download is checked (source, size, checksum) before anything run
 import config as _cfgmod
 from config import effective_delay_ms as _eff, AUTO_DELAY_MS as _AUTO
 assert DEFAULT_CONFIG["local_delay_auto"] is True, "new installs get the automatic delay"
-assert 80 <= _AUTO["full"] <= 200 and _AUTO["reduced"] == _AUTO["full"] and 1000 <= _AUTO["compressed"] <= 2500
+assert _AUTO["full"] == 0 and _AUTO["reduced"] == _AUTO["full"] and 1000 <= _AUTO["compressed"] <= 2500
 assert _eff({"local_delay_auto": True, "sonos_stream_quality": "full", "local_delay_ms": 999}) == _AUTO["full"]
 assert _eff({"local_delay_auto": True, "sonos_stream_quality": "compressed"}) == _AUTO["compressed"]
 assert _eff({"local_delay_auto": True, "sonos_stream_quality": "???"}) == _AUTO["full"]

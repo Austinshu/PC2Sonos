@@ -100,10 +100,10 @@ be captured this way. If a ticked app is silent, use "Whole system".
 **Sleep timer.** Pick 15 to 90 minutes and press Start. Every streaming
 Sonos speaker turns off when it runs out. Your PC speakers aren't affected.
 
-**Sync with PC speakers.** Sonos plays a moment after your PC, so
-PC2Sonos holds your PC speakers back to match: about 130 ms for
-uncompressed sound and about 1.5 seconds for Low bandwidth. If you hear an
-echo, press the button for whichever you hear first, or press **Measure
+**Sync with PC speakers.** Sonos plays a moment after your PC. On
+automatic, PC2Sonos adds no delay to your PC speakers for uncompressed
+sound (0 ms) and holds them back about 1.5 seconds for Low bandwidth. If you
+hear an echo, press the button for whichever you hear first, or press **Measure
 with microphone**: with music playing, it listens to your PC speakers and
 then to Sonos and sets the delay itself. It times what reaches the
 microphone, so it's most accurate with the microphone near where you sit;

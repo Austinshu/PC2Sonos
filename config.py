@@ -347,10 +347,11 @@ def load_config():
 # How long after the PC a Sonos speaker plays each sound, per streaming
 # quality: what the PC speakers are held back by so the two land together.
 # Measured with a microphone in the room (PC speakers vs a Sonos Ray on
-# Wi-Fi). At 0 the PC speakers lead by this much, and for uncompressed that
-# is right on the edge of an audible echo: "in sync" on one start, an echo
-# on the next.
-AUTO_DELAY_MS = {"full": 130, "reduced": 130, "compressed": 1530}
+# Wi-Fi), the gap was about 130 ms uncompressed and 1530 ms compressed.
+# Uncompressed is 0 anyway, by the owner's choice: the PC speakers play at
+# once and may lead by that much. "Measure with microphone" or a number of
+# one's own still closes the gap. Compressed can't be left apart.
+AUTO_DELAY_MS = {"full": 0, "reduced": 0, "compressed": 1530}
 
 
 def effective_delay_ms(cfg=None):
