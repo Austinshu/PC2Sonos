@@ -622,11 +622,11 @@ DASHBOARD_HTML = """
   </div>
   <details class="info-toggle">
     <summary>&#9432; What does this do?</summary>
-    <div class="card-desc">Uncompressed sends the exact captured audio (1.5 Mbps) with the shortest delay, so Sonos stays closest to your PC and to video. Low bandwidth sends compressed stereo (MP3, 256 kbps): about a sixth of the data, for a speaker on Wi-Fi that cuts in and out. It reaches the speaker about a second later. Uncompressed mono is half the data of Uncompressed. Your PC speakers are never affected.</div>
+    <div class="card-desc">Low bandwidth, the default, sends compressed stereo (MP3, 256 kbps). It is the least likely to cut out, and Sonos plays about 1.5 seconds behind the PC; your PC speakers are held back to match. Uncompressed sends the exact captured audio (1.5 Mbps) with a much shorter delay, closer to video, for a speaker with a strong connection. Uncompressed mono is half the data of Uncompressed. Your PC speakers always get full-quality sound.</div>
   </details>
   <select id="streamQuality" onchange="setStreamQuality()" style="width:100%; padding:6px; background:#111; color:#eee; border:1px solid #333; border-radius:6px;">
-    <option value="full">Uncompressed (best sync)</option>
-    <option value="compressed">Low bandwidth (if it cuts out)</option>
+    <option value="compressed">Low bandwidth (default)</option>
+    <option value="full">Uncompressed (less delay, needs strong Wi-Fi)</option>
     <option value="reduced">Uncompressed mono</option>
   </select>
   <div id="streamQualityResult" style="margin-top:8px; font-size:12px; color:#888;"></div>

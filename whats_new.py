@@ -21,7 +21,7 @@ WHATS_NEW = [
                                   "within a couple of seconds."),
     ("Sync you can see and fix", "A new Sync card holds your PC speakers back to match Sonos automatically. "
                                  "Hear an echo? Nudge it, or let PC2Sonos measure it with your microphone."),
-    ("Closer to your PC", "Sonos now gets uncompressed sound by default, the shortest delay. "
-                          "If a speaker cuts out, PC2Sonos tells you and offers Low bandwidth in one press."),
+    ("Steady sound", "Sonos gets Low bandwidth sound by default, the least likely to cut out. "
+                     "For less delay, choose Uncompressed in the streaming quality card."),
     ("One-click updates", "From now on, \"Update now\" downloads and installs the new version for you."),
 ]

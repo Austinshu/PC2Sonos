@@ -2237,11 +2237,10 @@ assert _got == _burst, f"the stream dropped {len(_burst) - len(set(_got) & set(_
 print("  a burst of audio reaches the speaker whole, in order OK")
 
 # Low bandwidth: Sonos gets MP3, a sixth of the data, with filler up front
-# so the speaker doesn't wait seconds before it starts. Uncompressed is the
-# default (it is the one that lines up with PC speakers).
+# so the speaker doesn't wait seconds before it starts. It is the default.
 import io as _io_lb
 import soundfile as _sf_lb
-assert DEFAULT_CONFIG["sonos_stream_quality"] == "full", "uncompressed is the default"
+assert DEFAULT_CONFIG["sonos_stream_quality"] == "compressed", "Low bandwidth is the default"
 assert DEFAULT_CONFIG["sonos_reserve_ms"] == 0, "no added delay by default"
 _q_before = webapp.config["sonos_stream_quality"]
 try:

@@ -195,15 +195,13 @@ DEFAULT_CONFIG = {
     # webapp.block_foreign_requests.
     "dashboard_hostnames": [],
     # What is sent to Sonos (never the local PC-speaker path):
-    #   "full" (default) -- uncompressed stereo, 1.5Mbps: the lowest delay,
-    #       so Sonos stays closest to the PC. Low bandwidth was the default
-    #       for a while; the second it adds (the reserve it needs not to cut
-    #       out, see webapp.STREAM_FORMATS) was noticeable out of sync.
-    #   "compressed" -- MP3 at 256kbps, a sixth of the data, for a speaker
-    #       on Wi-Fi too busy for "full". The dashboard offers this switch
-    #       in a banner when it sees a speaker cutting out (health.py).
+    #   "compressed" (default, "Low bandwidth") -- MP3 at 256kbps, a sixth of
+    #       the data, with about 1.5s of reserve: it rides out weak Wi-Fi, and
+    #       the automatic delay holds the PC speakers back to match.
+    #   "full" -- uncompressed stereo, 1.5Mbps: the shortest delay, for a
+    #       speaker with a connection good enough not to cut out.
     #   "reduced" -- uncompressed mono, half of "full".
-    "sonos_stream_quality": "full",
+    "sonos_stream_quality": "compressed",
     # Uncompressed only: how much audio (ms) a speaker is handed the moment
     # it connects, on top of what it buffers by itself (about 0.3s). That is
     # its reserve against Wi-Fi hiccups -- and exactly that much extra delay.

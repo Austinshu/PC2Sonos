@@ -132,12 +132,13 @@ speaker's connection, and when it drops out it restarts that speaker's
 stream as soon as data flows again (a second or two of silence, then clean
 sound). If a speaker keeps cutting out, a banner offers Low bandwidth.
 
-**Low bandwidth.** PC2Sonos sends Sonos uncompressed sound by default: it
-has the shortest delay and is the one that lines up with your PC speakers.
-**Low bandwidth** (MP3, 256 kbps) is about a sixth of the data, so a
-speaker on weak or busy Wi-Fi is far less likely to cut out, but Sonos then
-plays about two seconds behind the PC. Choose it in the Sonos streaming
-quality card. Your PC speakers always get the full, uncompressed sound.
+**Low bandwidth.** PC2Sonos sends Sonos **Low bandwidth** sound (MP3,
+256 kbps) by default: it is the least likely to cut out on weak or busy
+Wi-Fi. Sonos plays about 1.5 seconds behind the PC, and on automatic your PC
+speakers are held back to match, so sound carries on briefly after you pause.
+**Uncompressed** has a much shorter delay and needs a strong connection.
+Choose it in the Sonos streaming quality card. Your PC speakers always get
+the full, uncompressed sound.
 
 **Faster start after a reboot.** Click the **&#9733;** next to the speaker
 you use most to make it the default. PC2Sonos then connects to it straight
